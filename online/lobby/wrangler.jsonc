@@ -1,0 +1,25 @@
+// Castle Coop lobby: matchmaking, session directory and NAT traversal signalling.
+// Local run: npm run dev. Deploying needs a Cloudflare account and is never done by CI.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "castle-coop-lobby",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "LOBBY", "class_name": "TitleLobby" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TitleLobby"] }],
+  "vars": {
+    // Titles this lobby serves, comma separated. 58410A7A = Harmony of Despair.
+    "ALLOWED_TITLES": "58410A7A",
+    // STUN servers handed to clients. Cloudflare's STUN is free.
+    "STUN_URLS": "stun:stun.cloudflare.com:3478",
+    // Relay for players whose NAT blocks direct UDP. Set the TURN_KEY_ID var and the
+    // TURN_KEY_API_TOKEN secret to use Cloudflare Realtime TURN. For local tests,
+    // STATIC_TURN_* point at a coturn server instead (see online/README.md).
+    "TURN_KEY_ID": "",
+    "STATIC_TURN_URLS": "",
+    "STATIC_TURN_USERNAME": "",
+    "STATIC_TURN_CREDENTIAL": ""
+  }
+}

@@ -9,7 +9,11 @@ Status: early. The base game, Title Update #1 and the six base characters recomp
 ## Build (Linux)
 
 1. Install Clang 20 and lld 20 (on Ubuntu 24.04: `sudo apt install clang-20 lld-20`), plus the SDK build dependencies listed in the [ReXGlue getting started guide](https://github.com/rexglue/rexglue-sdk/blob/main/docs/site/pages/getting-started.md).
-2. Build and install the ReXGlue SDK (tested with 0.13.1), and put its `bin` folder on `PATH`.
+2. Apply this repository's SDK patches to a ReXGlue SDK 0.13.1 source tree, then build and install it and put its `bin` folder on `PATH`. Online play also needs libcurl (`sudo apt install libcurl4-openssl-dev`).
+   ```
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-net-provider.patch
+   ```
 3. Unpack your game into `assets/`:
    ```
    scripts/setup_assets.sh /path/to/your/content-folder
@@ -35,10 +39,7 @@ Status: early. The base game, Title Update #1 and the six base characters recomp
 
 The Windows build is cross-compiled on Linux with clang 20 against the MSVC runtime and Windows SDK that [xwin](https://github.com/Jake-Shadle/xwin) downloads. Running xwin means you accept Microsoft's license for those files.
 
-1. Do steps 1 to 4 above. Keep the SDK source tree, and apply this repository's patches to it:
-   ```
-   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
-   ```
+1. Do steps 1 to 4 above. Keep the SDK source tree with both patches applied.
    Among other things, the patch lets a cross build run codegen with the host `rexglue` (`REXGLUE_CODEGEN_TOOL`).
 2. Build:
    ```
@@ -62,6 +63,14 @@ The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Andr
 The APK holds code recompiled from your copy of the game. Keep it to yourself.
 
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
+
+## Online co-op (in progress)
+
+Online play goes through a small Cloudflare lobby and direct UDP between players, with a TURN relay when routers block it. It is off by default and has not been tried with the game yet. See [docs/ONLINE.md](docs/ONLINE.md) for the design, settings and tests, and [online/lobby](online/lobby) for the lobby.
+
+```
+hod ... --online.enabled=true --online.lobby=https://<your lobby>.workers.dev --online.gamertag=Alucard
+```
 
 ## Disclaimer
 
