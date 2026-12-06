@@ -1,0 +1,13 @@
+# Game data: never commit. Bring your own copy (scripts/setup_assets.sh).
+/assets/
+/assets_dlc/
+/assets_update/
+*.7z
+*.xex
+*.xexp
+*.dll
+*.dllp
+# Codegen output and builds (regenerated from your own game files)
+/generated/
+/out/
+/artifacts/
