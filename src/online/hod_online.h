@@ -1,0 +1,115 @@
+// Castle Coop online play for Harmony of Despair: the ReXGlue net provider.
+//
+// It gives the game a Live identity, maps XNet addresses to the virtual addresses of the
+// castle_net engine, and answers the XSession messages (create, join, search, details...) with
+// the Cloudflare lobby. See docs/ONLINE.md.
+#pragma once
+
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <rex/setting.h>
+#include <rex/xam/net_provider.h>
+
+#include "net/engine.h"
+
+namespace castle {
+
+class OnlineSettings : public rex::SettingOwner {
+ public:
+  OnlineSettings() : SettingOwner("online") {}
+
+  REX_SETTING(bool, enabled, false, "Play online through the Castle Coop lobby", rex::kInitOnly);
+  REX_SETTING(std::string, lobby, "", "Lobby URL, for example https://castle-coop-lobby.example.workers.dev",
+              rex::kInitOnly);
+  REX_SETTING(std::string, gamertag, "Player", "Name other players see (15 characters at most)",
+              rex::kInitOnly);
+  REX_SETTING(u32, udp_port, 0, "UDP port for game traffic, 0 picks one", rex::kInitOnly);
+  REX_SETTING(bool, relay_only, false, "Send everything through the relay (for testing)",
+              rex::kInitOnly);
+};
+
+class HodOnline final : public rex::xam::INetProvider {
+ public:
+  explicit HodOnline(const OnlineSettings& settings);
+  ~HodOnline() override;
+
+  /** Starts the engine and installs the provider. Logs and stays offline on failure. */
+  void Start(const std::filesystem::path& user_root);
+  void Stop();
+
+  // INetProvider
+  bool IsOnline() override;
+  std::optional<rex::u64> OnlineXuid() override;
+  std::optional<std::string> Gamertag() override;
+  void PrepareBind(rex::u32 socket, rex::u32& ip, rex::u16& port) override;
+  void OnBound(rex::u32 socket, rex::u16 requested_port, rex::u16 actual_port) override;
+  void OnClosed(rex::u32 socket) override;
+  void TranslateSend(rex::u32& ip, rex::u16& port) override;
+  void TranslateRecv(rex::u32& ip, rex::u16& port) override;
+  std::optional<rex::u32> GetTitleXnAddr(rex::xam::NetXnAddr& addr) override;
+  std::optional<rex::u32> XnAddrToInAddr(const rex::xam::NetXnAddr& addr) override;
+  bool InAddrToXnAddr(rex::u32 in_addr, rex::xam::NetXnAddr& addr) override;
+  bool Connect(rex::u32 in_addr) override;
+  std::optional<rex::u32> GetConnectStatus(rex::u32 in_addr) override;
+  std::optional<rex::u32> QosListen(rex::u64 kid, const std::vector<rex::u8>& data,
+                                    rex::u32 flags) override;
+  std::optional<QosResult> QosLookup(rex::u64 kid, const rex::xam::NetXnAddr& host) override;
+  std::optional<rex::u32> HandleMessage(rex::u32 app, rex::u32 message, rex::u32 buffer_ptr,
+                                        rex::u32 buffer_length) override;
+
+  /** Writes an XNADDR for a virtual address, in guest layout (36 bytes). Public for tests. */
+  static void WriteXnAddr(rex::u8* out, const rex::xam::NetXnAddr& addr);
+
+ private:
+  struct Property {
+    rex::u32 id;
+    bool context;
+    rex::u64 value;  // Raw big-endian value bits: 4 or 8 bytes by type.
+  };
+  struct LocalSession {
+    rex::u64 id = 0;
+    rex::u32 flags = 0;
+    bool host = false;
+    bool online = false;
+    rex::u32 public_slots = 0, private_slots = 0;
+    rex::u64 nonce = 0;
+    rex::u32 state = 0;  // XSESSION_STATE
+    std::vector<rex::u8> info;  // XSESSION_INFO, 0x3C bytes.
+    rex::u32 host_vip = 0;
+  };
+
+  rex::xam::NetXnAddr XnAddrFor(rex::u32 vip) const;
+  rex::u32 SessionCreate(rex::u32 buf);
+  rex::u32 SessionDelete(rex::u32 buf);
+  rex::u32 SessionJoinLeave(rex::u32 buf, bool join);
+  rex::u32 SessionStartEnd(rex::u32 buf, bool start);
+  rex::u32 SessionModify(rex::u32 buf);
+  rex::u32 SessionSearch(rex::u32 buf);
+  rex::u32 SessionSearchById(rex::u32 buf);
+  rex::u32 SessionDetails(rex::u32 buf);
+  rex::u32 SessionArbitration(rex::u32 buf);
+  void CaptureContext(rex::u32 buf);
+  void CaptureProperty(rex::u32 buf);
+  /** Writes search results for lobby sessions into a guest buffer. */
+  rex::u32 WriteSearchResults(const net::json& sessions, rex::u32 max_results, rex::u32 buffer,
+                              rex::u32 buffer_size);
+  net::json PropertiesJson();
+  void UpdateInSession();
+
+  const OnlineSettings& settings_;
+  std::unique_ptr<net::Engine> engine_;
+  rex::u64 machine_id_ = 0;
+  rex::u64 xuid_ = 0;
+  std::string gamertag_;
+
+  std::mutex mutex_;
+  std::map<rex::u32, LocalSession> sessions_;  // By session object address.
+  std::map<rex::u32, Property> properties_;    // Contexts and properties of user 0.
+};
+
+}  // namespace castle

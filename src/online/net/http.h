@@ -25,4 +25,9 @@ class HttpClient {
 
 std::unique_ptr<HttpClient> CreateHttpClient();
 
+#if defined(__ANDROID__)
+/** Android only: caches the Java helper class. Call once on a Java thread with its JNIEnv*. */
+bool AndroidHttpInit(void* jni_env);
+#endif
+
 }  // namespace castle::net

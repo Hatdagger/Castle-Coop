@@ -130,6 +130,10 @@ test("two machines host, find, join and see each other", async () => {
   assert.equal((await call("POST", "/sessions/8000123456789abc/modify", { token: A, body: { publicSlotsCount: 2 } })).body.openPublicSlotsCount, 0);
   assert.equal((await call("GET", "/sessions/search")).body.length, 0, "full sessions are hidden");
 
+  assert.equal((await call("POST", "/sessions/8000123456789abc/qos", { token: B, body: { data: "AAEC" } })).status, 403);
+  assert.equal((await call("POST", "/sessions/8000123456789abc/qos", { token: A, body: { data: "AAEC" } })).status, 200);
+  assert.equal((await call("GET", "/sessions/8000123456789abc/qos", { token: B })).body.data, "AAEC");
+
   const ice = await call("GET", "/ice", { token: B });
   assert.deepEqual(ice.body.stun, ["stun:stun.cloudflare.com:3478"]);
   assert.equal(ice.body.turn.username, "castle");

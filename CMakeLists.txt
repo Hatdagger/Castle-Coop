@@ -15,12 +15,17 @@ else ()
 endif ()
 rexglue_project(hod OUTPUT_DIR generated/default)
 
+# Online play: the castle_net engine (no SDK dependency) and the SDK net provider.
+add_subdirectory(src/online online)
+
 # Host sources. src/main.cpp stays on the executable.
-set(HOD_HOST_SOURCES src/hod_hooks.cpp)
+set(HOD_HOST_SOURCES src/hod_hooks.cpp src/online/hod_online.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(hod_common OBJECT ${HOD_HOST_SOURCES})
 rexglue_setup_host_library(hod_common)
+target_link_libraries(hod_common PUBLIC castle_net)
+target_include_directories(hod_common PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 if (WIN32)
   add_executable(hod WIN32 src/main.cpp)
@@ -33,7 +38,15 @@ else ()
 endif ()
 
 rexglue_setup_target(hod)
-target_link_libraries(hod PRIVATE hod_common)
+
+# Two net providers against a running lobby, with faked guest memory (docs/ONLINE.md). Linux only.
+option(CASTLE_ONLINE_TESTS "Build hod_online_test" OFF)
+if (CASTLE_ONLINE_TESTS)
+  add_executable(hod_online_test src/online/tools/hod_online_test.cpp src/online/hod_online.cpp)
+  target_include_directories(hod_online_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(hod_online_test PRIVATE castle_net rex::sdk)
+endif ()
+target_link_libraries(hod PRIVATE hod_common castle_net)
 if (ANDROID)
   target_link_libraries(hod PRIVATE SDL3::SDL3-shared android log)
 endif ()

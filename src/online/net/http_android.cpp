@@ -73,8 +73,10 @@ class AndroidClient final : public HttpClient {
 
 }  // namespace
 
-bool AndroidHttpInit(JNIEnv* env) {
+bool AndroidHttpInit(void* jni_env) {
+  auto* env = static_cast<JNIEnv*>(jni_env);
   if (g_class) return true;
+  if (!env) return false;
   env->GetJavaVM(&g_vm);
   jclass local = env->FindClass("io/github/hatdagger/castlecoop/LobbyHttp");
   if (!local) {

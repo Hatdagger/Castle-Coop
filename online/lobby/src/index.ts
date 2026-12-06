@@ -184,6 +184,8 @@ export class TitleLobby extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS members (
         session_id TEXT NOT NULL, xuid TEXT NOT NULL, vip INTEGER NOT NULL, private INTEGER NOT NULL,
         PRIMARY KEY (session_id, xuid));
+      CREATE TABLE IF NOT EXISTS qos (
+        session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS inbox (
         target INTEGER NOT NULL, source INTEGER NOT NULL, created INTEGER NOT NULL,
         PRIMARY KEY (target, source));
@@ -243,6 +245,11 @@ export class TitleLobby extends DurableObject<Env> {
       }
       const me = this.auth(req);
       if (method === "GET" && action === "/peers") return this.peers(me, session);
+      if (method === "GET" && action === "/qos") {
+        const row = this.sql.exec<{ data: string }>("SELECT data FROM qos WHERE session_id = ?", id).toArray()[0];
+        return json({ data: row?.data ?? "" });
+      }
+      if (method === "POST" && action === "/qos") return this.setQos(me, session, await readJson(req));
       if (method === "POST" && action === "/join") return this.join(me, session, await readJson(req));
       if (method === "POST" && action === "/leave") return this.leave(me, session, await readJson(req));
       if (method === "POST" && action === "/modify") return this.modify(me, session, await readJson(req));
@@ -599,12 +606,22 @@ export class TitleLobby extends DurableObject<Env> {
     return json({ ok: true });
   }
 
+  /** XNetQosListen data: a small blob searchers read before joining, base64 encoded. */
+  private setQos(me: MachineRow, s: SessionRow, body: any): Response {
+    if (s.host_vip !== me.vip) throw new HttpError(403, "only the host can set QoS data");
+    const data = str(body.data, "data", 2048);
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new HttpError(400, "data must be base64");
+    this.sql.exec("INSERT OR REPLACE INTO qos VALUES (?, ?)", s.id, data);
+    return json({ ok: true });
+  }
+
   private peers(me: MachineRow, s: SessionRow): Response {
     if (!this.isMember(me.vip, s)) throw new HttpError(403, "not in this session");
     return json(this.memberVips(s).map((v) => this.machineInfo(v)).filter((x) => x !== null));
   }
 
   private deleteSession(id: string) {
+    this.sql.exec("DELETE FROM qos WHERE session_id = ?", id);
     this.sql.exec("DELETE FROM members WHERE session_id = ?", id);
     this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
   }
