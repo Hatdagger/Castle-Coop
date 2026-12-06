@@ -86,8 +86,9 @@ Example: `hod --online.enabled=true --online.lobby=https://castle-coop-lobby.exa
 
 ## Known gaps
 
-- Not tried with the game yet: the flow above is HoD's import list read against the XDK, not a
-  trace of the game. The first run with two copies of the game will show which calls it makes.
+- The game boots to the title screen online (Linux, Dec 6 2026), but its multiplayer menus have not
+  been reached yet: the flow above is HoD's import list read against the XDK, not a trace of the
+  game. The first run with two copies of the game will show which calls it makes.
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.
