@@ -14,6 +14,19 @@ index c405272b..11cdba66 100644
  add_subdirectory(src/base)
  add_subdirectory(src/xenos)
  add_subdirectory(src/ppc)
+diff --git a/cmake/rexglue_link_audit.cmake b/cmake/rexglue_link_audit.cmake
+index f1b30375..8da255b8 100644
+--- a/cmake/rexglue_link_audit.cmake
++++ b/cmake/rexglue_link_audit.cmake
+@@ -300,7 +300,7 @@ function (rexglue_audit_host_allocator)
+       list(APPEND missing ${target_name})
+     endif ()
+   endforeach ()
+-  if (missing)
++  if (missing AND NOT ANDROID)
+     list(JOIN missing " " missing_text)
+     message(FATAL_ERROR "link audit: missing rexglue_link_host_allocator on ${missing_text}")
+   endif ()
 diff --git a/cmake/rexglue_project.cmake b/cmake/rexglue_project.cmake
 index 8bba6f69..8f18b9c9 100644
 --- a/cmake/rexglue_project.cmake
@@ -39,6 +52,23 @@ index 8bba6f69..8f18b9c9 100644
      SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
    )
  
+diff --git a/cmake/rexglue_target.cmake b/cmake/rexglue_target.cmake
+index 3ebd7b9d..ba08177d 100644
+--- a/cmake/rexglue_target.cmake
++++ b/cmake/rexglue_target.cmake
+@@ -178,6 +178,12 @@ endfunction ()
+ # allocated in one binary can be freed in another. Static libraries are skipped because they link
+ # into a binary that has the forwarders.
+ function (rexglue_link_host_allocator target_name)
++  # On Android the app's libraries are not in the global symbol scope, so libc++_shared.so keeps
++  # its own operator new and delete. Blocks would then be allocated by the forwarders and freed by
++  # libc++ (or the other way round), which corrupts the heap. Use libc++'s allocator throughout.
++  if (ANDROID)
++    return()
++  endif ()
+   get_target_property(target_type ${target_name} TYPE)
+   if (target_type STREQUAL "EXECUTABLE"
+       OR target_type STREQUAL "SHARED_LIBRARY"
 diff --git a/include/rex/main_android.h b/include/rex/main_android.h
 new file mode 100644
 index 00000000..b9c5d1b8
