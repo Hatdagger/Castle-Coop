@@ -1,6 +1,6 @@
 # Game data: never commit. Bring your own copy (scripts/setup_assets.sh).
 /assets/
-/assets_dlc/
+/user/
 /assets_update/
 *.7z
 *.xex
