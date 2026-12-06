@@ -305,6 +305,36 @@ index 56268eb0..64e92940 100644
  
  #include <rex/platform/thread.h>
  
+diff --git a/src/base/logger.cpp b/src/base/logger.cpp
+index b9c402da..cdc9870e 100644
+--- a/src/base/logger.cpp
++++ b/src/base/logger.cpp
+@@ -17,6 +17,9 @@
+ #include <spdlog/sinks/base_sink.h>
+ #include <spdlog/sinks/basic_file_sink.h>
+ #include <spdlog/sinks/stdout_color_sinks.h>
++#if defined(__ANDROID__)
++#include <spdlog/sinks/android_sink.h>
++#endif
+ #include <spdlog/spdlog.h>
+ 
+ #if REX_PLATFORM_WIN32
+@@ -165,7 +168,14 @@ std::unique_ptr<spdlog::formatter> MakeFormatter(const std::string& pattern) {
+   return formatter;
+ }
+ 
+-std::shared_ptr<spdlog::sinks::sink> MakeConsole(bool color, const std::string& pattern) {
++std::shared_ptr<spdlog::sinks::sink> MakeConsole([[maybe_unused]] bool color,
++                                                 const std::string& pattern) {
++#if defined(__ANDROID__)
++  // An app has no console on Android; logcat is where its output goes.
++  auto android_sink = std::make_shared<spdlog::sinks::android_sink_mt>("ReXGlue");
++  android_sink->set_formatter(MakeFormatter(pattern));
++  return android_sink;
++#endif
+   auto sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>(
+       color ? spdlog::color_mode::always : spdlog::color_mode::never);
+   sink->set_formatter(MakeFormatter(pattern));
 diff --git a/src/base/memory_posix.cpp b/src/base/memory_posix.cpp
 index ab06f5ee..e89633d1 100644
 --- a/src/base/memory_posix.cpp
