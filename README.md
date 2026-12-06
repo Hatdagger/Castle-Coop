@@ -4,7 +4,7 @@ An unofficial static recompilation of **Castlevania: Harmony of Despair** (Xbox 
 
 **No game code or data is in this repository.** You need your own copy of the game (and optionally its Title Update and DLC). The build recompiles your copy on your machine.
 
-Status: early. The base game, Title Update #1 and the six base characters recompile to C++ and build on Linux x64, and the build boots to the title screen ("Press the START button"). The 110 DLC code modules (characters, enemies, attacks) also recompile and build. Nothing past the title screen has been tested yet.
+Status: early. The base game, Title Update #1 and the six base characters recompile to C++ and build on Linux x64, Windows x64 and Android ARM64. The Linux build boots to the title screen ("Press the START button"). The 110 DLC code modules (characters, enemies, attacks) also recompile and build. Nothing past the title screen has been tested yet.
 
 ## Build (Linux)
 
@@ -30,6 +30,36 @@ Status: early. The base game, Title Update #1 and the six base characters recomp
    ```
    `--app.user_root=user` points the game at the DLC packages that the setup script copied there.
    Without `--title.update_root` the game crashes early, because it reads data from `update:`.
+
+## Build for Windows x64 (cross-compiled from Linux)
+
+The Windows build is cross-compiled on Linux with clang 20 against the MSVC runtime and Windows SDK that [xwin](https://github.com/Jake-Shadle/xwin) downloads. Running xwin means you accept Microsoft's license for those files.
+
+1. Do steps 1 to 4 above. Keep the SDK source tree, and apply this repository's patches to it:
+   ```
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
+   ```
+   Among other things, the patch lets a cross build run codegen with the host `rexglue` (`REXGLUE_CODEGEN_TOOL`).
+2. Build:
+   ```
+   REXSDK_DIR=/path/to/rexglue-sdk scripts/build_windows.sh
+   ```
+   `out/win-package` then holds `hod.exe` and its DLLs. Copy that folder, `assets`, `assets_update` and `user` to the PC, and run `hod.exe` with the arguments in step 6.
+
+## Build for Android ARM64
+
+The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Android 10 or newer, Vulkan 1.1). It is an SDL3 app that wraps the same native build.
+
+1. Do steps 1 to 4 above, with the SDK patch applied as in the Windows section.
+2. Install the Android NDK r29, the Android SDK (platform 35 and build tools), Java 17 and Gradle 8.13 or newer.
+3. Build:
+   ```
+   REXSDK_DIR=/path/to/rexglue-sdk ANDROID_NDK=/path/to/android-ndk-r29 ANDROID_HOME=/path/to/android-sdk scripts/build_android.sh
+   ```
+   The APK is `out/castle-coop-arm64.apk`.
+4. Install the APK and open it once, so Android creates its folder. Then copy `assets`, `assets_update` and `user` into `Android/data/io.github.hatdagger.castlecoop/files/` on the device. Extra command line options go in `files/args.txt`, one per line.
+
+The APK holds code recompiled from your copy of the game. Keep it to yourself.
 
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
 

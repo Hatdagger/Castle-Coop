@@ -24,9 +24,16 @@ rexglue_setup_host_library(hod_common)
 
 if (WIN32)
   add_executable(hod WIN32 src/main.cpp)
+elseif (ANDROID)
+  # SDL's Java activity loads libmain.so and calls SDL_main (src/android_main.cpp).
+  add_library(hod SHARED src/main.cpp src/android_main.cpp)
+  set_target_properties(hod PROPERTIES OUTPUT_NAME main)
 else ()
   add_executable(hod src/main.cpp)
 endif ()
 
 rexglue_setup_target(hod)
 target_link_libraries(hod PRIVATE hod_common)
+if (ANDROID)
+  target_link_libraries(hod PRIVATE SDL3::SDL3-shared android log)
+endif ()

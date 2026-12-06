@@ -1,0 +1,46 @@
+// Packages the native libraries built by scripts/build_android.sh (out/android) into an APK.
+// The libraries hold code recompiled from your copy of the game, so the APK is for your own use.
+plugins {
+    id 'com.android.application'
+}
+
+def sdkDir = System.getenv('REXSDK_DIR') ?: "${rootDir}/../../rexglue-sdk"
+def nativeDir = System.getenv('HOD_ANDROID_LIBS') ?: "${rootDir}/../out/android-libs"
+
+android {
+    namespace 'io.github.hatdagger.castlecoop'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.hatdagger.castlecoop'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += ["${sdkDir}/thirdparty/sdl3/android-project/app/src/main/java"]
+            jniLibs.srcDirs = [nativeDir]
+        }
+    }
+
+    packaging {
+        // The SDK finds its modules next to librexbase.so, so they must be extracted to disk.
+        jniLibs { useLegacyPackaging true }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

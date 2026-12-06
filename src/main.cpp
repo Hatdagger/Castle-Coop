@@ -9,4 +9,8 @@ class HodApp : public rex::app::TitleApp {
   HodApp() : TitleApp("hod", kPPCImageConfig) {}
 };
 
+#if defined(__ANDROID__)
+// src/android_main.cpp provides SDL_main, which sets up paths and then calls this.
+#define main hod_main
+#endif
 REX_TITLE_APP(HodApp)
