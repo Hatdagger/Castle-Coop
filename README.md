@@ -57,7 +57,7 @@ The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Andr
    REXSDK_DIR=/path/to/rexglue-sdk ANDROID_NDK=/path/to/android-ndk-r29 ANDROID_HOME=/path/to/android-sdk scripts/build_android.sh
    ```
    The APK is `out/castle-coop-arm64.apk`.
-4. Install the APK and open it once, so Android creates its folder. Then copy `assets`, `assets_update` and `user` into `Android/data/io.github.hatdagger.castlecoop/files/` on the device. Extra command line options go in `files/args.txt`, one per line.
+4. Put `assets`, `assets_update` and `user` in a folder named `CastleCoop` at the top of the device's internal storage or microSD card. Install the APK and open it; Android asks for "All files access", which the app needs to read that folder. Turn it on, then close and reopen the app. (Alternatively, the three folders can go in `Android/data/io.github.hatdagger.castlecoop/files/`, which needs no permission but is hard to reach without a PC.) If the files are missing, the app shows an error listing where it looked. Extra command line options go in `CastleCoop/args.txt`, one per line.
 
 The APK holds code recompiled from your copy of the game. Keep it to yourself.
 
