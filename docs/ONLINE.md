@@ -115,7 +115,11 @@ Examples:
   1000. The host game reads it and does not answer, so after a second the guest shows "Unable to
   join the team". This happens before anything LAN-specific, so the lobby path will hit it too.
   The engine logs each ghost socket's first datagram (with its bytes) and the provider logs every
-  XSession call, to chase this down.
+  XSession call, to chase this down. Ruled out so far: the SDK's `XNetRandom` filled every buffer
+  with 0xBB, so both machines had the same nonces (now real random bytes; the join still fails),
+  and `XNetInAddrToXnAddr` returned a zero key id (now the registered one). The host never calls
+  `XNetInAddrToXnAddr` for the guest, so it drops the packet before looking up the sender. Next:
+  find the host's handler for the 39 byte join message (it starts `00 25 01 01`).
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.
