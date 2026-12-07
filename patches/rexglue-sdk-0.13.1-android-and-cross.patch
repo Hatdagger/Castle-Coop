@@ -399,6 +399,47 @@ index 56268eb0..64e92940 100644
  
  #include <rex/platform/thread.h>
  
+diff --git a/src/base/library_name.cpp b/src/base/library_name.cpp
+index e02a0b51..676aa00d 100644
+--- a/src/base/library_name.cpp
++++ b/src/base/library_name.cpp
+@@ -1,5 +1,6 @@
+ #include "base/library_name.h"
+ 
++#include <cstdlib>
+ #include <format>
+ #include <string>
+ #include <system_error>
+@@ -42,9 +43,27 @@ std::filesystem::path ModuleFileName(std::string_view name) {
+ std::filesystem::path FindLibraryFile(const std::filesystem::path& file_name,
+                                       std::vector<std::filesystem::path>& folders) {
+   folders.clear();
+-  folders.push_back(platform::GetLibraryFolder());
++  // Folders in REX_LIBRARY_PATH come first, so an app can load modules built apart from it.
++  if (const char* extra = std::getenv("REX_LIBRARY_PATH"); extra && *extra) {
++#if REX_PLATFORM_WIN32
++    constexpr char kSeparator = ';';
++#else
++    constexpr char kSeparator = ':';
++#endif
++    std::string_view rest(extra);
++    while (!rest.empty()) {
++      const size_t end = rest.find(kSeparator);
++      const std::string_view folder = rest.substr(0, end);
++      if (!folder.empty()) {
++        folders.push_back(std::filesystem::path(std::string(folder)));
++      }
++      rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
++    }
++  }
++  const std::filesystem::path library_folder = platform::GetLibraryFolder();
++  folders.push_back(library_folder);
+   if (const std::filesystem::path executable = platform::GetExecutableFolder();
+-      executable != folders.front()) {
++      executable != library_folder) {
+     folders.push_back(executable);
+   }
+   for (const std::filesystem::path& folder : folders) {
 diff --git a/src/base/logger.cpp b/src/base/logger.cpp
 index b9c402da..cdc9870e 100644
 --- a/src/base/logger.cpp

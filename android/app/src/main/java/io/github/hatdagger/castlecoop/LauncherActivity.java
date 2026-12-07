@@ -49,6 +49,12 @@ public class LauncherActivity extends Activity {
     private TextView onlineRow;
     private TextView serverRow;
     private TextView upnpRow;
+    private TextView updateRow;
+    private TextView buildRow;
+    private GameBuilder builder;
+    private File gameDir;
+    private long buildStarted;
+    private Updater updater;
     private ControllerKeyboard keyboard;
     private View focusBeforeKeyboard;
 
@@ -85,6 +91,8 @@ public class LauncherActivity extends Activity {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         start = addRow(menu, "Start game", v -> startGame());
+        buildRow = addRow(menu, "", v -> buildGame());
+        builder = new GameBuilder(this);
         nameRow = addRow(menu, "", v -> editName());
         onlineRow = addCycleRow(menu, d -> options.stepOnlineMode(d));
         serverRow = addRow(menu, "", v -> editServer());
@@ -95,6 +103,11 @@ public class LauncherActivity extends Activity {
         refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
         access = addRow(menu, "Allow file access", v -> requestAllFiles());
         logRow = addRow(menu, "Show last run log", v -> showLog(true));
+        updateRow = addRow(menu, "", v -> {
+            if (updater.updateReady()) updater.install();
+            else updater.check(false);
+        });
+        updater = new Updater(this, (text, ready) -> setUpdateText(text, ready));
 
         TextView hints = new TextView(this);
         hints.setText("D-pad Move    A Select    Left/Right Change    B Back");
@@ -124,6 +137,17 @@ public class LauncherActivity extends Activity {
         frame.addView(root);
         setContentView(frame);
         updateRows();
+        android.content.SharedPreferences prefs = getSharedPreferences("castlecoop", MODE_PRIVATE);
+        if (prefs.getBoolean("just_updated", false)) {
+            prefs.edit().putBoolean("just_updated", false).commit();
+            setUpdateText("Updated to " + updater.currentVersion() + ".", false);
+        } else if (prefs.contains("update_error")) {
+            setUpdateText("Last update failed: " + prefs.getString("update_error", ""), false);
+            prefs.edit().remove("update_error").commit();
+        } else {
+            setUpdateText("", false);
+        }
+        updater.check(true);
     }
 
     private TextView addRow(LinearLayout menu, String text, View.OnClickListener click) {
@@ -169,6 +193,65 @@ public class LauncherActivity extends Activity {
         vsyncRow.setText("VSync:  " + (options.vsync() ? "On" : "Off"));
         refreshRow.setText("Match screen to 60 Hz game:  " + (options.matchRefresh()
                 ? "On (smoother on 90/120/144 Hz screens)" : "Off"));
+    }
+
+    private static String stageLabel(String stage) {
+        switch (stage) {
+            case "prepare": return "Getting ready";
+            case "extract": return "Unpacking your game files";
+            case "codegen": return "Translating the game code";
+            case "compile": return "Compiling";
+            default: return stage;
+        }
+    }
+
+    private void setBuildText() {
+        if (builder.running()) return;
+        boolean ready = GameBuilder.packReady(this);
+        String last = getSharedPreferences("castlecoop", MODE_PRIVATE).getString("last_build", "");
+        buildRow.setText((ready ? "Rebuild game" : "Build game (needed before the first start)")
+                + (last.isEmpty() ? "" : "\n" + last));
+    }
+
+    private void buildGame() {
+        if (builder.running()) {
+            builder.cancel();
+            return;
+        }
+        if (gameDir == null) {
+            buildRow.setText("Build game\nGame folder not found. Put your packages in CastleCoop/packages.");
+            return;
+        }
+        int jobs = Math.max(1, Runtime.getRuntime().availableProcessors());
+        buildStarted = System.currentTimeMillis();
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        buildRow.setText("Building... (press A to stop)");
+        builder.start(gameDir, jobs, new GameBuilder.Listener() {
+            @Override public void onLine(String stage, int done, int total, String message) {
+                long secs = (System.currentTimeMillis() - buildStarted) / 1000;
+                String head = "Building: " + stageLabel(stage)
+                        + (total > 0 ? "  " + done + " / " + total : "")
+                        + "   " + secs / 60 + ":" + String.format("%02d", secs % 60)
+                        + "   (press A to stop, keep the app open)";
+                buildRow.setText(message != null ? head + "\n" + message : head);
+            }
+            @Override public void onFinished(boolean ok, long seconds, String message) {
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                String took = seconds / 60 + " min " + seconds % 60 + " s";
+                String text = ok ? "Last build: done in " + took + " (" + jobs + " jobs)"
+                        : "Last build failed after " + took + ": " + message;
+                getSharedPreferences("castlecoop", MODE_PRIVATE).edit()
+                        .putString("last_build", text).commit();
+                setBuildText();
+                refresh();
+            }
+        });
+    }
+
+    private void setUpdateText(String text, boolean ready) {
+        String head = ready ? "Update now" : "Check for updates";
+        updateRow.setText(text.isEmpty() ? head + "  (version " + updater.currentVersion() + ")"
+                : head + "\n" + text);
     }
 
     private void startGame() {
@@ -318,24 +401,43 @@ public class LauncherActivity extends Activity {
             if (ok && found == null) found = c;
         }
         String head;
+        File packages = found == null ? firstWithPackages() : null;
         if (found != null) {
             head = "Game files found in " + found.getPath() + ".";
+        } else if (packages != null) {
+            head = "Game packages found in " + packages.getPath() + "/packages. Pick \"Build game\".";
         } else if (!allFiles) {
             head = "Castle Coop needs \"All files access\" to read the CastleCoop folder. "
                     + "Press \"Allow file access\", turn it on, then come back.";
         } else {
-            head = "Game files not found. Put the CastleCoop folder (assets, assets_update, user) "
-                    + "at the top of internal storage or the SD card.";
+            head = "Game files not found. Make a CastleCoop folder at the top of internal storage "
+                    + "or the SD card, and put your game packages (the 58410A7A and Cache folders) "
+                    + "in CastleCoop/packages.";
         }
-        status.setText(found != null ? head : head + "\nLooked for assets/default.xex in:\n" + sb);
-        start.setEnabled(found != null);
-        start.setFocusable(found != null);
-        start.setText(found != null ? "Start game" : "Start game (game files not found)");
+        status.setText(found != null || packages != null ? head
+                : head + "\nLooked in:\n" + sb);
+        gameDir = found != null ? found : packages;
+        boolean pack = GameBuilder.packReady(this);
+        boolean canStart = found != null && pack;
+        start.setEnabled(canStart);
+        start.setFocusable(canStart);
+        start.setText(canStart ? "Start game" : found == null ? "Start game (game files not found)"
+                : "Start game (build the game first)");
+        setBuildText();
         access.setVisibility(allFiles ? View.GONE : View.VISIBLE);
         if (keyboard == null && logScroll.getVisibility() != View.VISIBLE) {
-            (found != null ? start : allFiles ? nameRow : access).requestFocus();
+            (canStart ? start : found != null || gameDir != null ? buildRow
+                    : allFiles ? nameRow : access).requestFocus();
         }
         log.setText(readLastLog());
+    }
+
+    /** A CastleCoop folder that has packages but nothing unpacked yet. */
+    private File firstWithPackages() {
+        for (File c : candidates()) {
+            if (new File(c, "packages").isDirectory()) return c;
+        }
+        return null;
     }
 
     private File logDir() {

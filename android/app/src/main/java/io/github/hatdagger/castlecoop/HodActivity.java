@@ -21,6 +21,11 @@ public class HodActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // The game pack the launcher built (GameBuilder) holds all the game code.
+        try {
+            android.system.Os.setenv("REX_LIBRARY_PATH", GameBuilder.packDir(this).getAbsolutePath(), true);
+        } catch (Exception ignored) {
+        }
         super.onCreate(savedInstanceState);
         if (new Options(this).matchRefresh()) {
             matchRefreshRate();

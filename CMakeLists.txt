@@ -13,9 +13,18 @@ if (REXSDK_DIR)
 else ()
   find_package(rexglue 0.13.1 REQUIRED CONFIG)
 endif ()
+# HOD_SPLIT_GAME builds the app without any recompiled code. The code recompiled from the player's
+# copy goes into a separate game pack (hod_game), which the app loads at run time from
+# REX_LIBRARY_PATH or its own folder. The app can then be published; the game pack never is.
+option(HOD_SPLIT_GAME "Build the app and the game pack separately" OFF)
+
+if (HOD_SPLIT_GAME)
+  # The DLC modules belong to the game pack, so building the app never needs them.
+  set(REXGLUE_HOST_TARGET hod_game)
+endif ()
 rexglue_project(hod OUTPUT_DIR generated/default)
 
-# Host sources. src/main.cpp stays on the executable.
+# Host sources that use the recompiled code. They go with the recompiled code.
 set(HOD_HOST_SOURCES src/hod_hooks.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -32,8 +41,28 @@ else ()
   add_executable(hod src/main.cpp)
 endif ()
 
-rexglue_setup_target(hod)
-target_link_libraries(hod PRIVATE hod_common)
+if (HOD_SPLIT_GAME)
+  add_library(hod_game SHARED src/game_entry.cpp)
+  rexglue_setup_target(hod_game NO_COPY)
+  target_link_libraries(hod_game PRIVATE hod_common)
+  set_target_properties(hod_game PROPERTIES CXX_VISIBILITY_PRESET hidden)
+  rexglue_configure_module_target(hod_game)
+
+  target_compile_definitions(hod PRIVATE HOD_SPLIT_GAME=1)
+  target_include_directories(hod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(hod PRIVATE rex::sdk)
+  rexglue_configure_target(hod)
+else ()
+  rexglue_setup_target(hod)
+  target_link_libraries(hod PRIVATE hod_common)
+endif ()
 if (ANDROID)
   target_link_libraries(hod PRIVATE SDL3::SDL3-shared android log)
 endif ()
+
+# hod_builder turns the player's packages into the game pack (src/builder/hod_builder.cpp).
+# It needs only the C++ standard library, so it builds for every platform the app does.
+add_executable(hod_builder src/builder/hod_builder.cpp)
+target_compile_features(hod_builder PRIVATE cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(hod_builder PRIVATE Threads::Threads)

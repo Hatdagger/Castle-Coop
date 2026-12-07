@@ -1,11 +1,14 @@
-// Packages the native libraries built by scripts/build_android.sh (out/android) into an APK.
-// The libraries hold code recompiled from your copy of the game, so the APK is for your own use.
+// Packages the native libraries into an APK. From scripts/build_android_app.sh the APK holds no
+// game code and builds the game on the device. From scripts/build_android.sh the libraries hold
+// code recompiled from your copy of the game, so that APK is for your own use.
 plugins {
     id 'com.android.application'
 }
 
 def sdkDir = System.getenv('REXSDK_DIR') ?: "${rootDir}/../../rexglue-sdk"
 def nativeDir = System.getenv('HOD_ANDROID_LIBS') ?: "${rootDir}/../out/android-libs"
+// The builder kit (kit.zip) for apps that build the game on the device (scripts/build_android_app.sh).
+def assetDir = System.getenv('HOD_ANDROID_ASSETS') ?: "${rootDir}/../out/android-assets"
 
 android {
     namespace 'io.github.hatdagger.castlecoop'
@@ -24,6 +27,7 @@ android {
         main {
             java.srcDirs += ["${sdkDir}/thirdparty/sdl3/android-project/app/src/main/java"]
             jniLibs.srcDirs = [nativeDir]
+            assets.srcDirs = [assetDir]
         }
     }
 
