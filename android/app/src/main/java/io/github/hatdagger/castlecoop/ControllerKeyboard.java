@@ -24,7 +24,7 @@ final class ControllerKeyboard extends FrameLayout {
     }
 
     private static final String[] ROWS = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-"};
-    private static final String[] SHIFT_ROWS = {"!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL\"", "ZXCVBNM?_/"};
+    private static final String[] SHIFT_ROWS = {"!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL:", "ZXCVBNM?_/"};
 
     private final StringBuilder text = new StringBuilder();
     private final int maxLength;

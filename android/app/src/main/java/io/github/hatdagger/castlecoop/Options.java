@@ -15,6 +15,13 @@ final class Options {
     static final String KEY_FXAA = "fxaa";
     static final String KEY_VSYNC = "vsync";
     static final String KEY_REFRESH = "match_refresh";
+    static final String KEY_ONLINE = "online_mode";
+    static final String KEY_SERVER = "online_server";
+    static final String KEY_UPNP = "online_upnp";
+
+    /** Online modes, in the order the launcher cycles them. */
+    static final String[] ONLINE_MODES = {"off", "xenia", "lan", "custom"};
+    static final int MAX_SERVER = 120;
 
     static final int MAX_NAME = 15;
 
@@ -29,6 +36,9 @@ final class Options {
     boolean fxaa() { return prefs.getBoolean(KEY_FXAA, false); }
     boolean vsync() { return prefs.getBoolean(KEY_VSYNC, true); }
     boolean matchRefresh() { return prefs.getBoolean(KEY_REFRESH, true); }
+    String onlineMode() { return prefs.getString(KEY_ONLINE, "off"); }
+    String server() { return prefs.getString(KEY_SERVER, ""); }
+    boolean upnp() { return prefs.getBoolean(KEY_UPNP, true); }
 
     void setName(String v) {
         String name = v.trim();
@@ -39,6 +49,20 @@ final class Options {
     void setFxaa(boolean v) { prefs.edit().putBoolean(KEY_FXAA, v).commit(); }
     void setVsync(boolean v) { prefs.edit().putBoolean(KEY_VSYNC, v).commit(); }
     void setMatchRefresh(boolean v) { prefs.edit().putBoolean(KEY_REFRESH, v).commit(); }
+    void setOnlineMode(String v) { prefs.edit().putString(KEY_ONLINE, v).commit(); }
+    void setServer(String v) {
+        String server = v.trim();
+        if (server.length() > MAX_SERVER) server = server.substring(0, MAX_SERVER);
+        prefs.edit().putString(KEY_SERVER, server).commit();
+    }
+    void setUpnp(boolean v) { prefs.edit().putBoolean(KEY_UPNP, v).commit(); }
+
+    void stepOnlineMode(int direction) {
+        int i = 0;
+        for (int k = 0; k < ONLINE_MODES.length; ++k) if (ONLINE_MODES[k].equals(onlineMode())) i = k;
+        int n = ONLINE_MODES.length;
+        setOnlineMode(ONLINE_MODES[((i + direction) % n + n) % n]);
+    }
 
     /** Flags for the game. They come after CastleCoop/args.txt, so they win over it. */
     String[] toArgs() {
@@ -48,6 +72,16 @@ final class Options {
         args.add("--gpu.resolution_scale_y=" + scale());
         args.add("--gpu.xenos.swap_post_effect=" + (fxaa() ? "fxaa" : "none"));
         args.add("--gpu.vsync=" + (vsync() ? "true" : "false"));
+        String mode = onlineMode();
+        args.add("--online.enabled=" + (mode.equals("off") ? "false" : "true"));
+        if (mode.equals("lan")) {
+            args.add("--online.lobby=lan");
+        } else if (mode.equals("custom") && !server().isEmpty()) {
+            args.add("--online.lobby=xenia:" + server());
+        } else if (!mode.equals("off")) {
+            args.add("--online.lobby=xenia");
+        }
+        args.add("--online.upnp=" + (upnp() ? "true" : "false"));
         return args.toArray(new String[0]);
     }
 }

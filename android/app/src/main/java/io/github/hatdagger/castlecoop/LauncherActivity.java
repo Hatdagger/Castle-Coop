@@ -46,6 +46,9 @@ public class LauncherActivity extends Activity {
     private TextView vsyncRow;
     private TextView refreshRow;
     private TextView logRow;
+    private TextView onlineRow;
+    private TextView serverRow;
+    private TextView upnpRow;
     private ControllerKeyboard keyboard;
     private View focusBeforeKeyboard;
 
@@ -83,6 +86,9 @@ public class LauncherActivity extends Activity {
         menu.setOrientation(LinearLayout.VERTICAL);
         start = addRow(menu, "Start game", v -> startGame());
         nameRow = addRow(menu, "", v -> editName());
+        onlineRow = addCycleRow(menu, d -> options.stepOnlineMode(d));
+        serverRow = addRow(menu, "", v -> editServer());
+        upnpRow = addCycleRow(menu, d -> options.setUpnp(!options.upnp()));
         scaleRow = addCycleRow(menu, d -> options.setScale(options.scale() == 1 ? 2 : 1));
         fxaaRow = addCycleRow(menu, d -> options.setFxaa(!options.fxaa()));
         vsyncRow = addCycleRow(menu, d -> options.setVsync(!options.vsync()));
@@ -139,7 +145,23 @@ public class LauncherActivity extends Activity {
         return row;
     }
 
+    private static String onlineLabel(String mode) {
+        switch (mode) {
+            case "xenia": return "Xenia Netplay";
+            case "lan": return "LAN (same network)";
+            case "custom": return "Custom server";
+            default: return "Off";
+        }
+    }
+
     private void updateRows() {
+        String mode = options.onlineMode();
+        onlineRow.setText("Online play:  " + onlineLabel(mode));
+        serverRow.setText("Custom server:  " + (options.server().isEmpty()
+                ? "(not set)" : options.server()));
+        serverRow.setVisibility(mode.equals("custom") ? View.VISIBLE : View.GONE);
+        upnpRow.setText("Open router port automatically (UPnP):  " + (options.upnp() ? "On" : "Off"));
+        upnpRow.setVisibility(mode.equals("off") || mode.equals("lan") ? View.GONE : View.VISIBLE);
         nameRow.setText("Player name:  " + options.name());
         scaleRow.setText("Render resolution:  " + (options.scale() == 1
                 ? "720p (fastest)" : "1440p (sharper, needs a strong GPU)"));
@@ -153,12 +175,25 @@ public class LauncherActivity extends Activity {
         startActivity(new Intent(this, HodActivity.class));
     }
 
+    private interface TextSink {
+        void accept(String text);
+    }
+
     private void editName() {
+        openKeyboard("Player name", options.name(), Options.MAX_NAME, options::setName);
+    }
+
+    private void editServer() {
+        openKeyboard("Xenia server (host:port or URL)", options.server(), Options.MAX_SERVER,
+                options::setServer);
+    }
+
+    private void openKeyboard(String title, String initial, int max, TextSink sink) {
         focusBeforeKeyboard = getCurrentFocus();
-        keyboard = new ControllerKeyboard(this, "Player name", options.name(), Options.MAX_NAME,
+        keyboard = new ControllerKeyboard(this, title, initial, max,
                 new ControllerKeyboard.Listener() {
                     @Override public void onDone(String text) {
-                        options.setName(text);
+                        sink.accept(text);
                         closeKeyboard();
                     }
                     @Override public void onCancel() {
