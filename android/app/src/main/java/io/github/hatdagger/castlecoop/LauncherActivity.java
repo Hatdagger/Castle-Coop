@@ -168,8 +168,9 @@ public class LauncherActivity extends Activity {
         upnpRow.setText("Open router port automatically (UPnP):  " + (options.upnp() ? "On" : "Off"));
         upnpRow.setVisibility(mode.equals("off") || mode.equals("lan") ? View.GONE : View.VISIBLE);
         nameRow.setText("Player name:  " + options.name());
+        // The game draws at 1920x1080 itself; the scale multiplies that.
         scaleRow.setText("Render resolution:  " + (options.scale() == 1
-                ? "720p (fastest)" : "1440p (sharper, needs a strong GPU)"));
+                ? "Native 1080p (fastest)" : "2x, 2160p (very heavy, PC-class GPU)"));
         fxaaRow.setText("Smooth edges (FXAA):  " + (options.fxaa() ? "On" : "Off"));
         vsyncRow.setText("VSync:  " + (options.vsync() ? "On" : "Off"));
         refreshRow.setText("Match screen to 60 Hz game:  " + (options.matchRefresh()
