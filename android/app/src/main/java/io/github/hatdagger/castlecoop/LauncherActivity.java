@@ -2,15 +2,16 @@ package io.github.hatdagger.castlecoop;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,66 +25,214 @@ import java.util.List;
 
 /**
  * First screen: finds the game folder, gets "All files access" when it is needed, keeps the
- * previous run's log, and starts the game. Plain Android views, so it works even when the
- * native code cannot load.
+ * previous run's log, holds the options, and starts the game. Every part works with a controller:
+ * the D-pad moves, A picks, left and right change an option, B goes back. Plain Android views, so
+ * it works even when the native code cannot load.
  */
 public class LauncherActivity extends Activity {
     static final String LAST_LOG = "castlecoop-last-run.txt";
 
+    private Options options;
+    private FrameLayout frame;
+    private ScrollView menuScroll;
+    private ScrollView logScroll;
     private TextView status;
     private TextView log;
-    private Button start;
-    private Button access;
+    private TextView start;
+    private TextView access;
+    private TextView nameRow;
+    private TextView scaleRow;
+    private TextView fxaaRow;
+    private TextView vsyncRow;
+    private TextView refreshRow;
+    private TextView logRow;
+    private ControllerKeyboard keyboard;
+    private View focusBeforeKeyboard;
+
+    /** A row that changes with A, left or right. */
+    private interface Cycle {
+        void step(int direction);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        options = new Options(this);
+        frame = new FrameLayout(this);
+        frame.setBackgroundColor(Ui.BACKGROUND);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(40, 30, 40, 30);
-        root.setBackgroundColor(Color.rgb(20, 20, 28));
+        int pad = Ui.dp(this, 24);
+        root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
         title.setText("Castle Coop");
-        title.setTextSize(26);
-        title.setTextColor(Color.WHITE);
+        title.setTextSize(30);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextColor(Ui.TEXT);
         root.addView(title);
 
         status = new TextView(this);
-        status.setTextSize(16);
-        status.setTextColor(Color.rgb(220, 220, 220));
-        status.setPadding(0, 16, 0, 16);
+        status.setTextSize(15);
+        status.setTextColor(Ui.DIM);
+        status.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
         root.addView(status);
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        start = new Button(this);
-        start.setText("Start game");
-        start.setOnClickListener(v -> startActivity(new Intent(this, HodActivity.class)));
-        buttons.addView(start);
-        access = new Button(this);
-        access.setText("Allow file access");
-        access.setOnClickListener(v -> requestAllFiles());
-        buttons.addView(access);
-        root.addView(buttons);
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        start = addRow(menu, "Start game", v -> startGame());
+        nameRow = addRow(menu, "", v -> editName());
+        scaleRow = addCycleRow(menu, d -> options.setScale(options.scale() == 1 ? 2 : 1));
+        fxaaRow = addCycleRow(menu, d -> options.setFxaa(!options.fxaa()));
+        vsyncRow = addCycleRow(menu, d -> options.setVsync(!options.vsync()));
+        refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
+        access = addRow(menu, "Allow file access", v -> requestAllFiles());
+        logRow = addRow(menu, "Show last run log", v -> showLog(true));
 
-        TextView logTitle = new TextView(this);
-        logTitle.setText("Last run log (saved as " + LAST_LOG + "):");
-        logTitle.setTextColor(Color.rgb(160, 160, 160));
-        logTitle.setPadding(0, 20, 0, 6);
-        root.addView(logTitle);
+        TextView hints = new TextView(this);
+        hints.setText("D-pad Move    A Select    Left/Right Change    B Back");
+        hints.setTextColor(Ui.DIM);
+        hints.setTextSize(14);
+        hints.setPadding(0, Ui.dp(this, 10), 0, 0);
+        menu.addView(hints);
 
-        ScrollView scroll = new ScrollView(this);
+        menuScroll = new ScrollView(this);
+        menuScroll.addView(menu);
+        root.addView(menuScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        logScroll = new ScrollView(this);
+        logScroll.setFocusable(true);
+        logScroll.setBackground(Ui.focusBackground(this));
         log = new TextView(this);
         log.setTypeface(Typeface.MONOSPACE);
         log.setTextSize(11);
-        log.setTextColor(Color.rgb(200, 230, 200));
-        log.setTextIsSelectable(true);
-        scroll.addView(log);
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        log.setTextColor(Ui.TEXT);
+        log.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        logScroll.addView(log);
+        logScroll.setVisibility(View.GONE);
+        root.addView(logScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        setContentView(root);
+        frame.addView(root);
+        setContentView(frame);
+        updateRows();
+    }
+
+    private TextView addRow(LinearLayout menu, String text, View.OnClickListener click) {
+        TextView row = Ui.item(this, text, 20);
+        row.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+        menu.addView(row, lp);
+        return row;
+    }
+
+    private TextView addCycleRow(LinearLayout menu, Cycle cycle) {
+        TextView row = addRow(menu, "", v -> {
+            cycle.step(1);
+            updateRows();
+        });
+        row.setTag(cycle);
+        return row;
+    }
+
+    private void updateRows() {
+        nameRow.setText("Player name:  " + options.name());
+        scaleRow.setText("Render resolution:  " + (options.scale() == 1
+                ? "720p (fastest)" : "1440p (sharper, needs a strong GPU)"));
+        fxaaRow.setText("Smooth edges (FXAA):  " + (options.fxaa() ? "On" : "Off"));
+        vsyncRow.setText("VSync:  " + (options.vsync() ? "On" : "Off"));
+        refreshRow.setText("Match screen to 60 Hz game:  " + (options.matchRefresh()
+                ? "On (smoother on 90/120/144 Hz screens)" : "Off"));
+    }
+
+    private void startGame() {
+        startActivity(new Intent(this, HodActivity.class));
+    }
+
+    private void editName() {
+        focusBeforeKeyboard = getCurrentFocus();
+        keyboard = new ControllerKeyboard(this, "Player name", options.name(), Options.MAX_NAME,
+                new ControllerKeyboard.Listener() {
+                    @Override public void onDone(String text) {
+                        options.setName(text);
+                        closeKeyboard();
+                    }
+                    @Override public void onCancel() {
+                        closeKeyboard();
+                    }
+                });
+        frame.addView(keyboard, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER));
+        menuScroll.setDescendantFocusability(ScrollView.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    private void closeKeyboard() {
+        frame.removeView(keyboard);
+        keyboard = null;
+        menuScroll.setDescendantFocusability(ScrollView.FOCUS_AFTER_DESCENDANTS);
+        updateRows();
+        (focusBeforeKeyboard != null ? focusBeforeKeyboard : nameRow).requestFocus();
+    }
+
+    private void showLog(boolean show) {
+        menuScroll.setVisibility(show ? View.GONE : View.VISIBLE);
+        logScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            logScroll.requestFocus();
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        } else {
+            logRow.requestFocus();
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (keyboard != null && keyboard.handleKey(e)) {
+            return true;
+        }
+        int code = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (code == KeyEvent.KEYCODE_BUTTON_A) {
+            // Not every Android version treats the A button as "select"; make it always do so.
+            View f = getCurrentFocus();
+            if (down && e.getRepeatCount() == 0 && f != null) f.performClick();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK
+                || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (logScroll.getVisibility() == View.VISIBLE) {
+                if (down) showLog(false);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BUTTON_B) {
+                return true;  // B never quits the launcher by accident.
+            }
+        }
+        if (code == KeyEvent.KEYCODE_BUTTON_START && keyboard == null) {
+            if (down && e.getRepeatCount() == 0 && start.isEnabled()) startGame();
+            return true;
+        }
+        if (logScroll.getVisibility() == View.VISIBLE && down
+                && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            logScroll.smoothScrollBy(0, (code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1) * Ui.dp(this, 120));
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            View f = getCurrentFocus();
+            if (f != null && f.getTag() instanceof Cycle) {
+                if (down) {
+                    ((Cycle) f.getTag()).step(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
+                    updateRows();
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     @Override
@@ -143,11 +292,14 @@ public class LauncherActivity extends Activity {
             head = "Game files not found. Put the CastleCoop folder (assets, assets_update, user) "
                     + "at the top of internal storage or the SD card.";
         }
-        status.setText(head + "\n\nAll files access: " + (allFiles ? "on" : "off")
-                + "\nLooked for assets/default.xex in:\n" + sb);
+        status.setText(found != null ? head : head + "\nLooked for assets/default.xex in:\n" + sb);
         start.setEnabled(found != null);
+        start.setFocusable(found != null);
+        start.setText(found != null ? "Start game" : "Start game (game files not found)");
         access.setVisibility(allFiles ? View.GONE : View.VISIBLE);
-        (found != null ? start : access).requestFocus();
+        if (keyboard == null && logScroll.getVisibility() != View.VISIBLE) {
+            (found != null ? start : allFiles ? nameRow : access).requestFocus();
+        }
         log.setText(readLastLog());
     }
 
