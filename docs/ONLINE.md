@@ -29,8 +29,13 @@ it the same way the fork's `XLiveAPI` does, so our sessions and the fork's share
   `XNetInAddrToXnAddr` asks `POST /players/find`. Connect status is always "connected".
 - Sockets are not redirected: the game sends raw UDP to the peer's public IP and port 1000.
   On Windows the game binds port 1000. Linux and Android do not let normal programs bind ports
-  below 1024, so there it binds 41000 (or `online.udp_port`) and the host's router has to
-  forward external UDP 1000 to that port.
+  below 1024, so there it binds 41000 (or `online.udp_port`).
+- UPnP (`online.upnp`, on by default): `src/online/net/upnp.cpp` finds the router with SSDP,
+  asks it to forward external UDP 1000 to the game's local port, renews the mapping when the
+  router only grants timed leases (UPnP error 725, then one-hour leases renewed every 30
+  minutes) and removes it when the game exits. If no router answers or it refuses, the log says
+  which port to forward by hand. Only the host needs the port open; a guest's replies come back
+  through its router's normal NAT.
 - Sessions: create, join, leave, modify, delete, details and search go to
   `/title/58410A7A/sessions/...`. QoS data is posted and read as raw bytes.
 - Properties: the server lists a session in searches only when it has the game type and game
@@ -39,8 +44,9 @@ it the same way the fork's `XLiveAPI` does, so our sessions and the fork's share
   little-endian, `X_USER_DATA` with a big-endian value) and adds game type, game mode and the
   gamer PUID when the game has not set them. Searches send the game's search contexts and
   properties as filters, as Xenia does.
-- No UPnP yet, no relay and no hole punching: a host behind a router without a forwarded port
-  cannot be joined from outside, the same as with the fork.
+- No relay and no hole punching: a host whose router has UPnP off and no forwarded port cannot
+  be joined from outside, the same as with the fork. Double NAT (carrier-grade NAT) cannot be
+  fixed from the game either.
 
 Tested (Dec 7 2026, Linux): two copies of the game in separate network namespaces (own IPs,
 10.77.0.2 and 10.77.0.3) against `online/test/xenia_standin.mjs`, a stand-in that mirrors the
@@ -133,6 +139,7 @@ Deploying needs a Cloudflare account; see `online/lobby/README.md`. Nothing is d
 | `online.lobby` | `""` | `xenia`, `xenia:<url>`, `lan`, or a Castle Coop lobby URL (see above) |
 | `online.gamertag` | `Player` | Name other players see, 15 characters at most |
 | `online.udp_port` | `0` | Port of the engine's UDP socket, 0 picks one. Xenia Netplay: the local port the game's port 1000 is bound on (0 means 1000 on Windows, 41000 elsewhere) |
+| `online.upnp` | `true` | Xenia Netplay: open UDP 1000 on the router with UPnP |
 | `online.relay_only` | `false` | Send everything through the relay (testing) |
 
 Examples:
@@ -153,6 +160,11 @@ Examples:
   (in memory, same paths, status codes and search rules) for testing `online.lobby=xenia:<url>`
   with two copies of the game. Give each copy its own IP (for example a network namespace each),
   because the server tells players apart by public IP.
+- `node online/test/fake_igd.mjs <ip> [--timed-only]`: a fake UPnP router (SSDP, device
+  description, AddPortMapping/DeletePortMapping/GetExternalIPAddress) that logs each mapping.
+  Tested Dec 7 2026: the game maps UDP 1000 to its port 41000 at sign-in, falls back to a timed
+  lease on `--timed-only`, removes the mapping on exit, and logs the manual-forward hint when
+  no router answers.
 - `hod_online_test` (built with the game; `LOBBY_URL` is a lobby, or `lan`): two providers in one process go through
   context, create, join, QoS, search, join from the result, a datagram between virtual addresses,
   details and teardown, with guest memory faked.

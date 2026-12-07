@@ -23,6 +23,7 @@
 #include <rex/xam/net_provider.h>
 
 #include "net/engine.h"
+#include "net/upnp.h"
 #include "net/xenia.h"
 
 namespace castle {
@@ -41,6 +42,9 @@ class OnlineSettings : public rex::SettingOwner {
   REX_SETTING(u32, udp_port, 0,
               "UDP port for game traffic, 0 picks one (Xenia Netplay: the local port for the game's "
               "port 1000, 0 means 1000 on Windows and 41000 elsewhere)",
+              rex::kInitOnly);
+  REX_SETTING(bool, upnp, true,
+              "Xenia Netplay: open UDP port 1000 on the router with UPnP so others can join your games",
               rex::kInitOnly);
   REX_SETTING(bool, relay_only, false, "Send everything through the relay (for testing)",
               rex::kInitOnly);
@@ -128,6 +132,7 @@ class HodOnline final : public rex::xam::INetProvider {
   std::unique_ptr<net::Engine> engine_;
   // Xenia Netplay mode.
   std::unique_ptr<net::XeniaApi> xenia_;
+  std::unique_ptr<net::UpnpPortMapper> upnp_;
   bool xenia_online_ = false;
   rex::u32 public_ip_ = 0;
   std::array<rex::u8, 6> mac_{};

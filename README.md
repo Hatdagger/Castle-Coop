@@ -77,7 +77,7 @@ See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and 
 
 ## Online co-op (in progress)
 
-Online play uses Xenia Netplay's server, like the Xenia Canary netplay builds, and sends game traffic straight between players. The host needs UDP port 1000 forwarded on their router. It is off by default. See [docs/ONLINE.md](docs/ONLINE.md) for the design, settings and tests.
+Online play uses Xenia Netplay's server, like the Xenia Canary netplay builds, and sends game traffic straight between players. The host needs UDP port 1000 open on their router; the game opens it with UPnP when the router allows it, otherwise forward it by hand. The Android launcher has an "Online play" option (Off / Xenia Netplay / LAN / Custom server). It is off by default. See [docs/ONLINE.md](docs/ONLINE.md) for the design, settings and tests.
 
 ```
 hod ... --online.enabled=true --online.lobby=xenia --online.gamertag=Alucard

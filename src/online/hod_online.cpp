@@ -185,13 +185,14 @@ bool HodOnline::StartXenia() {
   xenia_online_ = true;
   REXLOG_INFO("online: signed in to Xenia Netplay ({}) as {} ({}), public address {}", xenia_->base(),
               gamertag_, net::Hex64Upper(xuid_), net::IpToString(public_ip_));
-  if (xenia_bind_port_ != kGamePort) {
-    REXLOG_INFO("online: the game's UDP port {} is bound on local port {}; forward UDP {} on your "
-                "router to it so other players can reach you",
-                kGamePort, xenia_bind_port_, kGamePort);
+  if (settings_.upnp.Get()) {
+    // Other players send to our public IP, port 1000; ask the router to pass that to the game.
+    upnp_ = std::make_unique<net::UpnpPortMapper>([](const std::string& m) { REXLOG_INFO("online: {}", m); });
+    upnp_->Start(kGamePort, xenia_bind_port_, "Castle Coop");
   } else {
-    REXLOG_INFO("online: forward UDP port {} on your router to this machine so other players can reach you",
-                kGamePort);
+    REXLOG_INFO("online: forward UDP {} on your router to port {} of this machine so other players "
+                "can join your games",
+                kGamePort, xenia_bind_port_);
   }
   return true;
 }
@@ -206,6 +207,7 @@ void HodOnline::Stop() {
     sessions_.clear();
     xenia_online_ = false;
   }
+  upnp_.reset();
   if (engine_) {
     std::lock_guard lock(mutex_);
     for (auto& [obj, s] : sessions_) {
