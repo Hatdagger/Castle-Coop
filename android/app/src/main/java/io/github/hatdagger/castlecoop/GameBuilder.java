@@ -117,6 +117,8 @@ final class GameBuilder {
             ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
             pb.environment().put("TMPDIR", context.getCacheDir().getAbsolutePath());
             pb.environment().put("HOME", context.getFilesDir().getAbsolutePath());
+            // rexglue and the builder link the app's own libraries (libc++_shared, librex*).
+            pb.environment().put("LD_LIBRARY_PATH", bin);
             process = pb.start();
             String stage = "";
             try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
