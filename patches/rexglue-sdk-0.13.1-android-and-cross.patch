@@ -584,6 +584,138 @@ index eab58871..705d146c 100644
  #endif
        default:
          REX_UNHANDLED_CASE(surface_type);
+diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
+index bf5fa602..b5ea0410 100644
+--- a/src/hid/keyboard_mouse_pad.cpp
++++ b/src/hid/keyboard_mouse_pad.cpp
+@@ -17,6 +17,11 @@
+ #include <rex/logging/log_category.h>
+ #include <rex/hid/pad.h>
+ 
++#include <cstdio>
++#include <cstdlib>
++#include <optional>
++#include <string>
++#include <string_view>
+ #include "hid/input_internal.h"
+ 
+ namespace rex::hid::detail {
+@@ -172,6 +177,65 @@ constexpr std::array<std::pair<size_t, u16>, 15> kButtonBinds = {{
+     {kBindDPadRight, rex::hid::kPadDPadRight},
+ }};
+ 
++// Automated testing: when REX_TEST_PAD_FILE names a file, its contents are the whole pad state
++// and the window focus is ignored. The file holds space-separated names: A B X Y START BACK LB RB
++// LT RT LS RS UP DOWN LEFT RIGHT (D-pad) and LX=<-1..1> LY=<-1..1> RX=<-1..1> RY=<-1..1>.
++// An empty file is a pad with nothing pressed. A test harness rewrites it to press and release.
++std::optional<rex::hid::PadState> ReadTestPad() {
++  static const char* const path = std::getenv("REX_TEST_PAD_FILE");
++  if (!path || !*path) {
++    return std::nullopt;
++  }
++  rex::hid::PadState state;
++  std::FILE* f = std::fopen(path, "rb");
++  if (!f) {
++    return state;
++  }
++  char text[512] = {};
++  const size_t n = std::fread(text, 1, sizeof(text) - 1, f);
++  std::fclose(f);
++  text[n] = 0;
++  static constexpr std::pair<std::string_view, u16> kNames[] = {
++      {"A", rex::hid::kPadA},          {"B", rex::hid::kPadB},
++      {"X", rex::hid::kPadX},          {"Y", rex::hid::kPadY},
++      {"START", rex::hid::kPadStart},  {"BACK", rex::hid::kPadBack},
++      {"LB", rex::hid::kPadLeftShoulder}, {"RB", rex::hid::kPadRightShoulder},
++      {"LS", rex::hid::kPadLeftThumb}, {"RS", rex::hid::kPadRightThumb},
++      {"UP", rex::hid::kPadDPadUp},    {"DOWN", rex::hid::kPadDPadDown},
++      {"LEFT", rex::hid::kPadDPadLeft}, {"RIGHT", rex::hid::kPadDPadRight},
++  };
++  std::string_view rest(text, n);
++  while (!rest.empty()) {
++    const size_t start = rest.find_first_not_of(" \t\r\n");
++    if (start == std::string_view::npos) {
++      break;
++    }
++    rest.remove_prefix(start);
++    const size_t end = rest.find_first_of(" \t\r\n");
++    const std::string_view token = rest.substr(0, end);
++    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end);
++    for (const auto& [name, bit] : kNames) {
++      if (token == name) {
++        state.buttons |= bit;
++      }
++    }
++    if (token == "LT") {
++      state.left_trigger = 255;
++    } else if (token == "RT") {
++      state.right_trigger = 255;
++    } else if (token.size() > 3 && token[2] == '=') {
++      const double v = std::clamp(std::atof(std::string(token.substr(3)).c_str()), -1.0, 1.0);
++      const auto axis = static_cast<i16>(v * INT16_MAX);
++      const std::string_view key = token.substr(0, 2);
++      if (key == "LX") state.thumb_lx = axis;
++      if (key == "LY") state.thumb_ly = axis;
++      if (key == "RX") state.thumb_rx = axis;
++      if (key == "RY") state.thumb_ry = axis;
++    }
++  }
++  return state;
++}
++
+ Error NotConnected() {
+   return Error(ErrorCategory::kNotFound, "keyboard and mouse emulation is off");
+ }
+@@ -259,6 +323,10 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
+                                    "passthrough keeps the user free for a pad");
+   }
+ 
++  if (auto test_pad = ReadTestPad()) {
++    return *test_pad;
++  }
++
+   const bool focused = focused_.load(std::memory_order_relaxed);
+   pointer_lock_.store(settings_.mnk_mouse.Get() && focused, std::memory_order_relaxed);
+   if (!focused) {
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_xex.cpp b/src/kernel/xboxkrnl/xboxkrnl_xex.cpp
+index 740392b6..1c08e002 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_xex.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_xex.cpp
+@@ -124,6 +124,8 @@ u32 XexLoadImage_entry(MappedString module_name, [[maybe_unused]] u32 module_fla
+   }
+ 
+   *hmodule_ptr = hmodule;
++  REXKRNL_INFO("XexLoadImage('{}') -> {:08X} status {:08X}", module_name.GetValue(), hmodule,
++               result);
+ 
+   return result;
+ }
+@@ -146,6 +148,7 @@ u32 XexUnloadImage_entry(MappedVoid hmodule) {
+     last_ref = (--ldr_data->load_count == 0);
+   }
+ 
++  REXKRNL_INFO("XexUnloadImage(handle {:08X}) last_ref={}", module_handle, last_ref);
+   if (last_ref) {
+     kernel::GetCurrent().GetModuleRegistry().UnloadUserModule(module_handle);
+   }
+diff --git a/src/kernel/xex_module.cpp b/src/kernel/xex_module.cpp
+index a9e2b13b..5c86c330 100644
+--- a/src/kernel/xex_module.cpp
++++ b/src/kernel/xex_module.cpp
+@@ -223,9 +223,10 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
+   if (!heap->QueryRegionInfo(base_address_, &occupant) || occupant.state != 0 ||
+       occupant.region_size < rex::RoundUpPow2(alloc_size, heap->GetPageSize())) {
+     REXSYS_FAIL(false,
+-                "XEX image range {:08X}-{:08X} is in use, the module holding it must be "
+-                "unloaded first.",
+-                base_address_, base_address_ + alloc_size);
++                "XEX image range {:08X}-{:08X} is in use (allocation {:08X} size {:08X} state {:X} "
++                "region {:08X}), the module holding it must be unloaded first.",
++                base_address_, base_address_ + alloc_size, occupant.allocation_base,
++                occupant.allocation_size, occupant.state, occupant.region_size);
+   }
+   if (!heap->AllocFixed(base_address_, alloc_size, 4096,
+                         kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle,
 diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
 index 66350ba1..e4a73e86 100644
 --- a/src/ui/sdl3/sdl3_ui_driver.cpp
@@ -602,6 +734,26 @@ index 66350ba1..e4a73e86 100644
    if (void* surface =
            SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
      result.type = NativeWindow::Type::kWayland;
+diff --git a/src/xam/content_manager.cpp b/src/xam/content_manager.cpp
+index f347874f..cc47f7ad 100644
+--- a/src/xam/content_manager.cpp
++++ b/src/xam/content_manager.cpp
+@@ -190,10 +190,14 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
+   for (std::filesystem::directory_iterator it(package_root, list_ec); !list_ec && it != end;
+        it.increment(list_ec)) {
+     const std::filesystem::directory_entry& child = *it;
+-    if (!child.is_directory(ec)) {
++    // A package is either an extracted folder or a STFS package file left in place.
++    if (!child.is_directory(ec) && !child.is_regular_file(ec)) {
+       continue;
+     }
+     const std::filesystem::path name = child.path().filename();
++    if (rex::string::PathToUTF8(name).starts_with('.')) {
++      continue;
++    }
+     if (!IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
+       continue;
+     }
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index e90cd21c..35095582 100644
 --- a/thirdparty/CMakeLists.txt
