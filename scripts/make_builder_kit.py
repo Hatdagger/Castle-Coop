@@ -105,7 +105,8 @@ def main() -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--ndk", type=pathlib.Path, help="Android NDK (android-arm64)")
     ap.add_argument("--clang-resource", type=pathlib.Path,
-                    help="resource folder of the clang that runs on the device (lib/clang/<ver>)")
+                    help="resource folder of the clang that runs on the device (lib/clang/<ver>); "
+                         "its headers must come from that same clang build")
     a = ap.parse_args()
     p = PLATFORMS[a.platform]
     out = a.out

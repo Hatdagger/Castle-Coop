@@ -51,6 +51,8 @@ public class LauncherActivity extends Activity {
     private TextView upnpRow;
     private TextView updateRow;
     private TextView buildRow;
+    private TextView buildErrorRow;
+    private View logReturn;
     private GameBuilder builder;
     private File gameDir;
     private long buildStarted;
@@ -103,6 +105,7 @@ public class LauncherActivity extends Activity {
         refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
         access = addRow(menu, "Allow file access", v -> requestAllFiles());
         logRow = addRow(menu, "Show last run log", v -> showLog(true));
+        buildErrorRow = addRow(menu, "Show build error", v -> showBuildError());
         updateRow = addRow(menu, "", v -> {
             if (updater.updateReady()) updater.install();
             else updater.check(false);
@@ -239,13 +242,22 @@ public class LauncherActivity extends Activity {
                 getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 String took = seconds / 60 + " min " + seconds % 60 + " s";
                 String text = ok ? "Last build: done in " + took + " (" + jobs + " jobs)"
-                        : "Last build failed after " + took + ": " + message;
+                        : "Last build failed after " + took + ": " + shortError(message)
+                          + "\nPick \"Show build error\" for the details.";
                 getSharedPreferences("castlecoop", MODE_PRIVATE).edit()
-                        .putString("last_build", text).commit();
+                        .putString("last_build", text)
+                        .putString("build_error_log", ok ? "" : GameBuilder.errorDetails(message))
+                        .commit();
                 setBuildText();
                 refresh();
             }
         });
+    }
+
+    /** "compiling x failed, see /long/path" -> "compiling x failed". */
+    private static String shortError(String message) {
+        int see = message.indexOf(", see /");
+        return see > 0 ? message.substring(0, see) : message;
     }
 
     private void setUpdateText(String text, boolean ready) {
@@ -298,14 +310,28 @@ public class LauncherActivity extends Activity {
     }
 
     private void showLog(boolean show) {
+        if (show && logReturn == null) {
+            logReturn = logRow;
+            log.setText(readLastLog());
+        }
         menuScroll.setVisibility(show ? View.GONE : View.VISIBLE);
         logScroll.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
             logScroll.requestFocus();
             logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         } else {
-            logRow.requestFocus();
+            (logReturn != null ? logReturn : logRow).requestFocus();
+            logReturn = null;
         }
+    }
+
+    /** The compiler's own output for the step that failed, which the builder saved to a file. */
+    private void showBuildError() {
+        String text = getSharedPreferences("castlecoop", MODE_PRIVATE).getString("build_error_log", "");
+        logReturn = buildErrorRow;
+        log.setText(text.isEmpty() ? "(no build error saved)" : text);
+        showLog(true);
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_UP));
     }
 
     @Override
@@ -424,12 +450,14 @@ public class LauncherActivity extends Activity {
         start.setText(canStart ? "Start game" : found == null ? "Start game (game files not found)"
                 : "Start game (build the game first)");
         setBuildText();
+        buildErrorRow.setVisibility(getSharedPreferences("castlecoop", MODE_PRIVATE)
+                .getString("build_error_log", "").isEmpty() ? View.GONE : View.VISIBLE);
         access.setVisibility(allFiles ? View.GONE : View.VISIBLE);
         if (keyboard == null && logScroll.getVisibility() != View.VISIBLE) {
             (canStart ? start : found != null || gameDir != null ? buildRow
                     : allFiles ? nameRow : access).requestFocus();
         }
-        log.setText(readLastLog());
+        if (logScroll.getVisibility() != View.VISIBLE) log.setText(readLastLog());
     }
 
     /** A CastleCoop folder that has packages but nothing unpacked yet. */

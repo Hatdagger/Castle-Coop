@@ -150,6 +150,33 @@ final class GameBuilder {
         }
     }
 
+    /**
+     * The builder's error names the log of the step that failed ("..., see /path"). Returns the
+     * error with the end of that log, which holds the compiler's own message.
+     */
+    static String errorDetails(String message) {
+        StringBuilder sb = new StringBuilder(message).append("\n\n");
+        int see = message.lastIndexOf("see /");
+        if (see < 0) return sb.toString();
+        File f = new File(message.substring(see + 4).trim());
+        try {
+            List<String> lines = java.nio.file.Files.readAllLines(f.toPath());
+            // The first errors explain the rest; keep the start, and the end if it is long.
+            int n = lines.size();
+            if (n <= 120) {
+                for (String l : lines) sb.append(l).append('\n');
+            } else {
+                for (String l : lines.subList(0, 80)) sb.append(l).append('\n');
+                sb.append("\n... ").append(n - 120).append(" lines left out ...\n\n");
+                for (String l : lines.subList(n - 40, n)) sb.append(l).append('\n');
+            }
+            if (n == 0) sb.append("(the log is empty: the program may have crashed)\n");
+        } catch (Exception e) {
+            sb.append("(could not read ").append(f).append(": ").append(e).append(")\n");
+        }
+        return sb.toString();
+    }
+
     private void say(Listener l, String stage, int done, int total, String message) {
         main.post(() -> l.onLine(stage, done, total, message));
     }

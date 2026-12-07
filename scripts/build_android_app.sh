@@ -39,7 +39,7 @@ assets="$root/out/android-app-assets"
 rm -rf "$assets" "$build/kit" && mkdir -p "$assets"
 python3 "$root/scripts/make_builder_kit.py" --platform android-arm64 --sdk "$REXSDK_DIR" \
   --sdk-build "$build/rexglue-sdk" --sdk-libs "$REXSDK_DIR/out/linux-arm64" \
-  --ndk "$ANDROID_NDK" --clang-resource "$(echo "$prebuilt"/lib/clang/*)" --out "$build/kit"
+  --ndk "$ANDROID_NDK" --clang-resource "$(echo "$LLVM_ANDROID"/lib/clang/*)" --out "$build/kit"
 (cd "$build/kit" && zip -qr -9 "$assets/kit.zip" .)
 
 (cd "$root/android" && REXSDK_DIR="$REXSDK_DIR" HOD_ANDROID_LIBS="$root/out/android-app-libs" \
