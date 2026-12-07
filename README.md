@@ -83,6 +83,8 @@ Online play goes through a small Cloudflare lobby and direct UDP between players
 hod ... --online.enabled=true --online.lobby=https://<your lobby>.workers.dev --online.gamertag=Alucard
 ```
 
+For players on the same network, `--online.lobby=lan` finds games by broadcast and needs no server or internet.
+
 ## Disclaimer
 
 Not affiliated with or endorsed by Konami or Microsoft. All trademarks belong to their owners.

@@ -47,6 +47,25 @@ Routes send a keepalive every 5 seconds and are dropped after 20 seconds of sile
 again. Every datagram carries a 16 byte header (`CC`, version, type, source and destination
 virtual addresses, ports).
 
+## LAN play (no server)
+
+With `online.lobby = lan` the game needs no lobby and no internet. `src/online/net/lan.cpp`
+answers the same calls as the lobby, inside the game:
+
+- Every machine broadcasts an announcement on UDP port 30740 (`lan:<port>` picks another) every
+  3 seconds, or every second while it hosts a session: its virtual address, gamertag, LAN
+  addresses and the sessions it hosts with their members, properties and QoS data.
+- The virtual address comes from a hash of the machine id, so no server hands it out.
+- Search lists the sessions heard in the last 10 seconds. Join and leave requests are broadcast
+  to the host, which answers (full, wrong build, or the new member list) and tells its engine to
+  probe the newcomer. Other members are introduced from the host's announcements.
+- Game traffic takes the engine's LAN route; STUN and TURN are not used.
+
+The discovery socket uses `SO_REUSEADDR`, so several copies on one machine all hear each other.
+Room codes do not exist on the LAN. Networks that block broadcast (some guest Wi-Fi, client
+isolation) need the lobby instead. On Android, some phones drop broadcasts while the screen is off;
+this has not been tried on a device yet.
+
 ## Cloudflare
 
 - **Lobby**: one Durable Object per title, SQLite storage. Free plan: 100,000 requests a day.
@@ -65,20 +84,23 @@ Deploying needs a Cloudflare account; see `online/lobby/README.md`. Nothing is d
 | Setting | Default | Meaning |
 |---|---|---|
 | `online.enabled` | `false` | Go online at start |
-| `online.lobby` | `""` | Lobby URL |
+| `online.lobby` | `""` | Lobby URL, or `lan` to play on the local network with no server |
 | `online.gamertag` | `Player` | Name other players see, 15 characters at most |
 | `online.udp_port` | `0` | Port of the engine's UDP socket, 0 picks one |
 | `online.relay_only` | `false` | Send everything through the relay (testing) |
 
-Example: `hod --online.enabled=true --online.lobby=https://castle-coop-lobby.example.workers.dev --online.gamertag=Alucard`
+Examples:
+`hod --online.enabled=true --online.lobby=https://castle-coop-lobby.example.workers.dev --online.gamertag=Alucard`
+`hod --online.enabled=true --online.lobby=lan --online.gamertag=Alucard` (LAN only)
 
 ## Tests
 
 - `cd online/lobby && npm install && npm test`: the lobby under `wrangler dev`.
 - `cmake -S src/online -B out/online -G Ninja && cmake --build out/online && out/online/castle_net_unit`:
-  hashes, STUN encoding.
-- `online/test/two_peers.sh`: two engine processes, a local lobby and a local coturn. One run
-  connects directly, one goes through TURN only. Each sends 50 pings to the other's virtual
+  hashes, STUN encoding, and three LAN directories in one process (search, join, full session,
+  wrong build, leave).
+- `online/test/two_peers.sh`: two engine processes, a local lobby and a local coturn. One run uses
+  LAN discovery with no lobby, one connects directly, one goes through TURN only. Each sends 50 pings to the other's virtual
   address and expects 50 replies from it.
 - `hod_online_test` (built with the game, needs a lobby): two providers in one process go through
   context, create, join, QoS, search, join from the result, a datagram between virtual addresses,
