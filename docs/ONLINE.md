@@ -115,7 +115,10 @@ Examples:
   0xBB (every machine made the same nonces), and a pending overlapped receive held 996
   (WSA_IO_INCOMPLETE) in `Internal` instead of the console's 0x103 (STATUS_PENDING). The game
   polls `Internal` itself and took 996 as "finished", so the host never read the join request.
-  Playing a stage together has not been tried yet.
+  After that, Finalize Team, Ready on both and Start the Game load Chapter 1 on both copies in
+  co-op: the stage timers match, enemies stand in the same places, and when the guest walks right
+  the host sees the guest's character move to the same spot. Only the LAN path has been run with
+  the game; the lobby path uses the same SDK fixes.
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.
