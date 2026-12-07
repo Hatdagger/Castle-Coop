@@ -2,6 +2,7 @@
 
 #include <rex/app/title_app.h>
 #include <rex/path_settings.h>
+#include <rex/settings_registry.h>
 
 #include "generated/default/hod_init.h"
 #include "online/hod_online.h"
@@ -12,6 +13,12 @@ class HodApp : public rex::app::TitleApp {
 
  protected:
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    // XBLA titles run as the trial unless the content license says they were bought. The player
+    // owns the copy this build recompiles, so report the full license. The config file and the
+    // command line (--kernel.license_mask) can still override it.
+    if (auto r = settings.SetText(rex::SettingLayer::kTitle, "kernel.license_mask", "1"); !r) {
+      return r;
+    }
     if (auto r = TitleApp::OnConfigure(settings); !r) return r;
     return settings.Register(online_settings_);
   }
