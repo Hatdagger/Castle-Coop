@@ -89,6 +89,20 @@ index 59aba139..5842a9c9 100644
    /**
     * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
     * lock held.
+diff --git a/include/rex/kernel/kernel_settings.h b/include/rex/kernel/kernel_settings.h
+index a1157616..d7de3b9c 100644
+--- a/include/rex/kernel/kernel_settings.h
++++ b/include/rex/kernel/kernel_settings.h
+@@ -24,6 +24,9 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
+   REX_SETTING(u32, user_language, 1, "XLanguage ID, 0 follows the host language", kLockedInGame);
+   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
+   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
++  REX_SETTING(std::string, gamertag, "User",
++              "Name of the signed in profile that titles show, 15 characters at most",
++              kLockedInGame);
+   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
+               kLockedInGame);
+   REX_SETTING(std::string, debug_text_encoding, "utf8",
 diff --git a/include/rex/main_android.h b/include/rex/main_android.h
 new file mode 100644
 index 00000000..b9c5d1b8
@@ -166,6 +180,23 @@ index d3dfedac..603820bf 100644
  };
  
  struct PromptResult {
+diff --git a/include/rex/xam/user_profile.h b/include/rex/xam/user_profile.h
+index 5ce75bfa..ff18b300 100644
+--- a/include/rex/xam/user_profile.h
++++ b/include/rex/xam/user_profile.h
+@@ -263,6 +263,12 @@ class UserProfile {
+   u64 GetXUID() const { return xuid_; }
+ 
+   std::string GetName() const { return name_; }
++  /** Sets the profile name, cut to the 15 characters a gamertag holds; empty keeps the old one. */
++  void SetName(std::string_view name) {
++    if (!name.empty()) {
++      name_ = std::string(name.substr(0, 15));
++    }
++  }
+ 
+   /**
+    * @return Always 1.
 diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
 index 91d0546c..3f8cbbe8 100644
 --- a/src/base/CMakeLists.txt
@@ -1388,6 +1419,56 @@ index f347874f..cc47f7ad 100644
      if (!IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
        continue;
      }
+diff --git a/src/xam/xam_module.cpp b/src/xam/xam_module.cpp
+index 6d0f5fa0..67a26020 100644
+--- a/src/xam/xam_module.cpp
++++ b/src/xam/xam_module.cpp
+@@ -87,6 +87,11 @@ Result<void> XAMModule::Init() {
+     return Err(license_mask.error());
+   }
+   found.license_mask = *license_mask;
++  auto gamertag = FindSetting<std::string>(*settings_, "kernel.gamertag");
++  if (!gamertag) {
++    return Err(gamertag.error());
++  }
++  found.gamertag = *gamertag;
+   g_settings = found;
+   return {};
+ }
+diff --git a/src/xam/xam_module.h b/src/xam/xam_module.h
+index 9605f0cb..97aeb886 100644
+--- a/src/xam/xam_module.h
++++ b/src/xam/xam_module.h
+@@ -34,6 +34,7 @@ struct XAMSettings {
+   Setting<bool>* headless = nullptr;    /**< System dialogs answer at once without showing. */
+   Setting<u32>* user_country = nullptr; /**< Console country code. */
+   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
++  Setting<std::string>* gamertag = nullptr; /**< Name of the signed in profile. */
+ };
+ 
+ /** Returns the settings the XAM exports read. */
+diff --git a/src/xam/xam_state.cpp b/src/xam/xam_state.cpp
+index 851e7b5e..60029416 100644
+--- a/src/xam/xam_state.cpp
++++ b/src/xam/xam_state.cpp
+@@ -9,6 +9,7 @@
+ #include <rex/kernel/object/notification_broadcaster.h>
+ 
+ #include "xam/app/xam_apps.h"
++#include "xam/xam_module.h"
+ 
+ namespace rex::xam {
+ 
+@@ -52,6 +53,9 @@ XAMTitle::XAMTitle(const XAMKernelInterfaces& title)
+ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
+   app_manager_ = std::make_unique<rex::xam::AppManager>();
+   user_profile_ = std::make_unique<rex::xam::UserProfile>();
++  if (const auto* gamertag = GetXAMSettings().gamertag) {
++    user_profile_->SetName(gamertag->Get());
++  }
+   content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_);
+   user_profile_->SetContentManager(*content_manager_,
+                                    [this] { return content_manager_->GetTitleID(); });
 diff --git a/src/xam/xam_ui.cpp b/src/xam/xam_ui.cpp
 index ccb10f2c..2a8435df 100644
 --- a/src/xam/xam_ui.cpp
