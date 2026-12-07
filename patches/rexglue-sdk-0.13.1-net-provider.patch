@@ -259,7 +259,7 @@ index b62ee39..bb79331 100644
      REXXAM_ERROR("XMsgStartIORequestEx: app {:08X} undefined", app);
      result = kernel::X_E_INVALIDARG;
 diff --git a/src/xam/xam_net.cpp b/src/xam/xam_net.cpp
-index 1fca837..21eaf50 100644
+index 1fca837..32629b9 100644
 --- a/src/xam/xam_net.cpp
 +++ b/src/xam/xam_net.cpp
 @@ -11,9 +11,13 @@
@@ -284,7 +284,17 @@ index 1fca837..21eaf50 100644
  
  #if REX_PLATFORM_WIN32
  // Must be included last, it expects windows.h to be included before it.
-@@ -85,6 +90,28 @@ Pinned<SocketObject> GetSocket(u32 socket_handle) {
+@@ -68,6 +73,9 @@ constexpr u32 kWSAEWOULDBLOCK = 0x2733;
+ constexpr u32 kWSAECANCELLED = 0x2777;
+ constexpr u32 kWSAIOIncomplete = 996;
+ constexpr u32 kWSAIOPending = 997;
++// What a pending overlapped block holds in Internal on the console (STATUS_PENDING). Titles poll
++// it directly: Harmony of Despair treats anything else as finished.
++constexpr u32 kOverlappedPending = 0x103;
+ using namespace rex::kernel;
+ 
+ namespace {
+@@ -85,6 +93,28 @@ Pinned<SocketObject> GetSocket(u32 socket_handle) {
    return socket;
  }
  
@@ -313,7 +323,7 @@ index 1fca837..21eaf50 100644
  u32 CallError(const SocketObject& socket) {
    return socket.closed ? kWSAEINTR : rex::platform::GetSocketError();
  }
-@@ -124,10 +151,12 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
+@@ -124,10 +154,12 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
    if (!from_ptr || !from_len) {
      return;
    }
@@ -329,7 +339,7 @@ index 1fca837..21eaf50 100644
    std::memcpy(from_ptr.GetHostPtr(), &from, std::min<u32>(*from_len, sizeof(from)));
    *from_len = result.from_len;
  }
-@@ -269,8 +298,18 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, MappedVoid buffer_ptr, Mappe
+@@ -269,8 +301,18 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, MappedVoid buffer_ptr, Mappe
  }
  
  u32 NetDll_XNetRandom_entry([[maybe_unused]] u32 caller, MappedVoid buffer_ptr, u32 length) {
@@ -350,7 +360,16 @@ index 1fca837..21eaf50 100644
    return 0;
  }
  
-@@ -471,6 +510,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+@@ -382,7 +424,7 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+     if (result.would_block) {
+       const u32 event_handle = overlapped->event_handle;
+       overlapped->internal_high = 0;
+-      overlapped->internal.Store(kWSAIOIncomplete, std::memory_order_release);
++      overlapped->internal.Store(kOverlappedPending, std::memory_order_release);
+       if (event_handle) {
+         if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
+           event->Reset();
+@@ -471,6 +513,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
    }
  
    N_XSOCKADDR_IN native_to(to_ptr);
@@ -358,7 +377,16 @@ index 1fca837..21eaf50 100644
    const int sent =
        socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
    const u32 error = sent == -1 ? CallError(*socket) : 0;
-@@ -620,7 +660,36 @@ struct XnAddrStatus {
+@@ -514,7 +557,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
+         [&] { return overlapped->internal.Load(std::memory_order_acquire); });
+   };
+   u32 status = load_status();
+-  while (status == kWSAIOIncomplete) {
++  while (status == kOverlappedPending) {
+     if (!wait || !overlapped->event_handle ||
+         kernel::XFAILED(CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(
+             overlapped->event_handle, 0, 1, 0, nullptr))) {
+@@ -620,7 +663,36 @@ struct XnAddrStatus {
    static const u32 kXNetGetXNAddrTroubleshoot = 0x00008000;
  };
  
@@ -395,7 +423,7 @@ index 1fca837..21eaf50 100644
    addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
    addr_ptr->inaOnline.s_addr = 0;
    addr_ptr->wPortOnline = 0;
-@@ -651,11 +720,29 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused
+@@ -651,11 +723,29 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused
    rex::string::CopyTruncating(string_out, "666.666.666.666", string_size);
  }
  
@@ -425,7 +453,7 @@ index 1fca837..21eaf50 100644
    u32 addr = 0;
    std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
    if (!addr) {
-@@ -665,13 +752,86 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+@@ -665,13 +755,86 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
    return addr ? 0 : 1;
  }
  
@@ -516,7 +544,7 @@ index 1fca837..21eaf50 100644
  u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 port) {
    return 1;
  }
-@@ -685,6 +845,11 @@ struct XEthernetStatus {
+@@ -685,6 +848,11 @@ struct XEthernetStatus {
  };
  
  u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
@@ -528,7 +556,7 @@ index 1fca837..21eaf50 100644
    return 0;
  }
  
-@@ -738,12 +903,96 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
+@@ -738,12 +906,96 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
    return 0;
  }
  
@@ -628,7 +656,7 @@ index 1fca837..21eaf50 100644
  u32 NetDll_inet_addr_entry(MappedString addr_ptr) {
    if (!addr_ptr) {
      return -1;
-@@ -798,6 +1047,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
+@@ -798,6 +1050,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
    }
  
    socket->CancelReceive();
@@ -638,7 +666,7 @@ index 1fca837..21eaf50 100644
    if (!socket->Cancel() || !CurrentTitle().objects.Close(socket_handle)) {
      CurrentThread().SetLastError(kWSAENOTSOCK);
      return -1;
-@@ -878,6 +1130,15 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+@@ -878,6 +1133,15 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
    }
  
    N_XSOCKADDR_IN native_name(name);
@@ -654,7 +682,7 @@ index 1fca837..21eaf50 100644
  
    kernel::X_STATUS status = socket->Bind(&native_name, namelen);
    // A host can refuse a port below 1024 to a process without privileges: Linux does for every
-@@ -894,6 +1155,13 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+@@ -894,6 +1158,13 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
      CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
      return -1;
    }
@@ -668,7 +696,7 @@ index 1fca837..21eaf50 100644
  
    return 0;
  }
-@@ -1161,6 +1429,9 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
+@@ -1161,6 +1432,9 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
    int ret =
        socket->RecvFrom(buf_ptr, buf_len, flags, &native_from, fromlen_ptr ? &native_fromlen : 0);
  
@@ -678,7 +706,7 @@ index 1fca837..21eaf50 100644
    if (from_ptr) {
      from_ptr->sin_family = native_from.sin_family;
      from_ptr->sin_port = native_from.sin_port;
-@@ -1210,6 +1481,7 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
+@@ -1210,6 +1484,7 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
    }
  
    N_XSOCKADDR_IN native_to(to_ptr);
@@ -686,7 +714,7 @@ index 1fca837..21eaf50 100644
    const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
    if (ret == -1) {
      SetCallError(*socket);
-@@ -1261,6 +1533,14 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
+@@ -1261,6 +1536,14 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
  REX_XAM_BODY(__imp__NetDll_XNetQosServiceLookup, rex::xam::NetDll_XNetQosServiceLookup_entry)
  REX_XAM_BODY(__imp__NetDll_XNetQosRelease, rex::xam::NetDll_XNetQosRelease_entry)
  REX_XAM_BODY(__imp__NetDll_XNetQosListen, rex::xam::NetDll_XNetQosListen_entry)

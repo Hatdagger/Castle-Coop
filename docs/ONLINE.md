@@ -109,17 +109,13 @@ Examples:
 
 ## Known gaps
 
-- First run with two copies of the game (Linux, LAN mode, Dec 7 2026): the host's Create a Team
-  makes a session (XSessionCreate, JoinLocal); the guest's Quick Match finds it (XSessionSearchEx),
-  reads its QoS data, creates and joins it, and sends its first 39 byte datagram to the host's port
-  1000. The host game reads it and does not answer, so after a second the guest shows "Unable to
-  join the team". This happens before anything LAN-specific, so the lobby path will hit it too.
-  The engine logs each ghost socket's first datagram (with its bytes) and the provider logs every
-  XSession call, to chase this down. Ruled out so far: the SDK's `XNetRandom` filled every buffer
-  with 0xBB, so both machines had the same nonces (now real random bytes; the join still fails),
-  and `XNetInAddrToXnAddr` returned a zero key id (now the registered one). The host never calls
-  `XNetInAddrToXnAddr` for the guest, so it drops the packet before looking up the sender. Next:
-  find the host's handler for the 39 byte join message (it starts `00 25 01 01`).
+- Two copies of the game join each other (Linux, LAN mode, Dec 7 2026): the host's Create a Team
+  makes a session, the guest's Quick Match finds and joins it, and both lobbies list both players.
+  Two SDK bugs blocked this and are fixed in the patch: `XNetRandom` filled every buffer with
+  0xBB (every machine made the same nonces), and a pending overlapped receive held 996
+  (WSA_IO_INCOMPLETE) in `Internal` instead of the console's 0x103 (STATUS_PENDING). The game
+  polls `Internal` itself and took 996 as "finished", so the host never read the join request.
+  Playing a stage together has not been tried yet.
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.
