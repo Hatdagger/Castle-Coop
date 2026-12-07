@@ -233,6 +233,9 @@ void LanDirectory::OnMessage(const json& msg) {
       }
       r.sessions.push_back(std::move(d));
     }
+  } else if (type == "query") {
+    // Someone is searching: answer now rather than at the next timed announcement.
+    if (registered_ && msg.value("from", "") != me) Announce();
   } else if (type == "bye") {
     remotes_.erase(msg.value("from", ""));
   } else if (type == "req") {
@@ -247,6 +250,10 @@ void LanDirectory::OnMessage(const json& msg) {
       r = Err(404, "no such session");
     } else if (op == "join" || op == "leave") {
       r = ApplyJoinLeave(it->second, who, op == "join", msg.value("body", json::object()));
+    } else if (op == "get") {
+      json d = Details(it->second);
+      d["qos"] = it->second.qos;
+      r = Ok(d);
     } else {
       r = Err(400, "unknown request");
     }
@@ -433,6 +440,11 @@ LobbyResult LanDirectory::Call(const std::string& method, const std::string& ful
   }
 
   if (parts.size() == 2 && parts[1] == "search" && method == "GET") {
+    // Ask hosts to announce now and listen for a moment, so the list is current.
+    Broadcast({{"t", "query"}, {"title", title_hex_}, {"from", Hex64(machine_id_)}});
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (running_ && cv_.wait_until(lock, until) != std::cv_status::timeout) {
+    }
     Prune(NowMs());
     std::string build = QueryValue(query, "build");
     int limit = 20;
@@ -458,15 +470,22 @@ LobbyResult LanDirectory::Call(const std::string& method, const std::string& ful
   const json* remote = local == sessions_.end() ? FindRemoteSession(sid, &host_machine) : nullptr;
   if (local == sessions_.end() && !remote) return Err(404, "no such session");
 
-  if (method == "GET" && (action.empty() || action == "details")) {
-    if (local != sessions_.end()) return Ok(Details(local->second));
-    json d = *remote;
+  if (method == "GET" && (action.empty() || action == "details" || action == "qos")) {
+    json d;
+    if (local != sessions_.end()) {
+      d = Details(local->second);
+      d["qos"] = local->second.qos;
+    } else {
+      // Ask the host for the current state; fall back to its last announcement.
+      json cached = *remote;
+      auto r = RemoteRequest(lock, host_machine, "get", sid, json::object(),
+                             std::min(timeout_ms > 0 ? timeout_ms : 1000, 1000));
+      d = r.ok() && r.body.is_object() ? r.body : cached;
+      d["host"] = cached["host"];
+    }
+    if (action == "qos") return Ok({{"data", d.value("qos", "")}});
     d.erase("qos");
     return Ok(d);
-  }
-  if (method == "GET" && action == "qos") {
-    if (local != sessions_.end()) return Ok({{"data", local->second.qos}});
-    return Ok({{"data", remote->value("qos", "")}});
   }
   if (local != sessions_.end()) {
     Session& s = local->second;

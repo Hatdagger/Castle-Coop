@@ -56,8 +56,9 @@ answers the same calls as the lobby, inside the game:
   3 seconds, or every second while it hosts a session: its virtual address, gamertag, LAN
   addresses and the sessions it hosts with their members, properties and QoS data.
 - The virtual address comes from a hash of the machine id, so no server hands it out.
-- Search lists the sessions heard in the last 10 seconds. Join and leave requests are broadcast
-  to the host, which answers (full, wrong build, or the new member list) and tells its engine to
+- Search broadcasts a query so hosts announce at once, listens for 0.4 seconds, then lists the
+  sessions heard in the last 10 seconds. Details and QoS data come fresh from the host. Join and
+  leave requests are broadcast to the host, which answers (full, wrong build, or the new member list) and tells its engine to
   probe the newcomer. Other members are introduced from the host's announcements.
 - Game traffic takes the engine's LAN route; STUN and TURN are not used.
 
@@ -102,7 +103,7 @@ Examples:
 - `online/test/two_peers.sh`: two engine processes, a local lobby and a local coturn. One run uses
   LAN discovery with no lobby, one connects directly, one goes through TURN only. Each sends 50 pings to the other's virtual
   address and expects 50 replies from it.
-- `hod_online_test` (built with the game, needs a lobby): two providers in one process go through
+- `hod_online_test` (built with the game; `LOBBY_URL` is a lobby, or `lan`): two providers in one process go through
   context, create, join, QoS, search, join from the result, a datagram between virtual addresses,
   details and teardown, with guest memory faked.
 
