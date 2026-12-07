@@ -2,6 +2,7 @@ package io.github.hatdagger.castlecoop;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.media.MediaScannerConnection;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -363,9 +364,14 @@ public class LauncherActivity extends Activity {
             File dir = logDir();
             if (dir == null) return;
             dir.mkdirs();
-            try (FileOutputStream out = new FileOutputStream(new File(dir, LAST_LOG))) {
+            File file = new File(dir, LAST_LOG);
+            try (FileOutputStream out = new FileOutputStream(file)) {
                 out.write(sb.toString().getBytes("UTF-8"));
+                out.getFD().sync();
             }
+            // Other apps (file pickers, chat apps) read shared storage through the media index,
+            // which keeps an old size, even 0, until the file is scanned again.
+            MediaScannerConnection.scanFile(this, new String[] {file.getPath()}, null, null);
         } catch (Exception ignored) {
         }
     }

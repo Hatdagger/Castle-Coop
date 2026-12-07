@@ -127,6 +127,8 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char* a
   args.emplace_back("--title.game_root=" + root + "/assets");
   args.emplace_back("--title.update_root=" + root + "/assets_update");
   args.emplace_back("--app.user_root=" + root + "/user");
+  // The game's own log goes to CastleCoop/logs too, so a report does not depend on logcat.
+  args.emplace_back("--app.log_root=" + root + "/logs");
   std::ifstream extra(root + "/args.txt");
   for (std::string line; std::getline(extra, line);) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
