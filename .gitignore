@@ -15,3 +15,5 @@
 /android/build/
 /android/app/build/
 /android/local.properties
+# Microsoft CRT/SDK download cache from xwin (licensed; never commit)
+/.xwin-cache/
