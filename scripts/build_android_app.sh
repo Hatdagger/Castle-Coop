@@ -19,7 +19,7 @@ prebuilt="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64"
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
-  -DREXSDK_DIR="$REXSDK_DIR" -DREXGLUE_CODEGEN_TOOL="$rexglue_bin" -DHOD_SPLIT_GAME=ON
+  -DREXSDK_DIR="$REXSDK_DIR" -DREXGLUE_CODEGEN_TOOL="$rexglue_bin" -DHOD_APP_ONLY=ON
 ninja -C "$build" hod rexglue hod_builder
 
 libs="$root/out/android-app-libs/arm64-v8a"
