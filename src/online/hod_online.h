@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <vector>
@@ -84,6 +85,7 @@ class HodOnline final : public rex::xam::INetProvider {
   };
 
   rex::xam::NetXnAddr XnAddrFor(rex::u32 vip) const;
+  std::optional<rex::u32> HandleXgi(rex::u32 message, rex::u32 buf);
   rex::u32 SessionCreate(rex::u32 buf);
   rex::u32 SessionDelete(rex::u32 buf);
   rex::u32 SessionJoinLeave(rex::u32 buf, bool join);
@@ -110,6 +112,8 @@ class HodOnline final : public rex::xam::INetProvider {
   std::mutex mutex_;
   std::map<rex::u32, LocalSession> sessions_;  // By session object address.
   std::map<rex::u32, Property> properties_;    // Contexts and properties of user 0.
+  std::map<rex::u32, rex::u32> connect_status_;
+  std::set<rex::u32> traced_recv_;  // addresses whose first datagram was logged  // last XNetGetConnectStatus per address, for the log
 };
 
 }  // namespace castle

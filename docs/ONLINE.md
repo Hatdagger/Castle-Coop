@@ -109,9 +109,13 @@ Examples:
 
 ## Known gaps
 
-- The game boots to the title screen online (Linux, Dec 6 2026), but its multiplayer menus have not
-  been reached yet: the flow above is HoD's import list read against the XDK, not a trace of the
-  game. The first run with two copies of the game will show which calls it makes.
+- First run with two copies of the game (Linux, LAN mode, Dec 7 2026): the host's Create a Team
+  makes a session (XSessionCreate, JoinLocal); the guest's Quick Match finds it (XSessionSearchEx),
+  reads its QoS data, creates and joins it, and sends its first 39 byte datagram to the host's port
+  1000. The host game reads it and does not answer, so after a second the guest shows "Unable to
+  join the team". This happens before anything LAN-specific, so the lobby path will hit it too.
+  The engine logs each ghost socket's first datagram (with its bytes) and the provider logs every
+  XSession call, to chase this down.
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.

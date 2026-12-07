@@ -259,10 +259,20 @@ index b62ee39..bb79331 100644
      REXXAM_ERROR("XMsgStartIORequestEx: app {:08X} undefined", app);
      result = kernel::X_E_INVALIDARG;
 diff --git a/src/xam/xam_net.cpp b/src/xam/xam_net.cpp
-index 1fca837..8ceba7b 100644
+index 1fca837..2a9fb8c 100644
 --- a/src/xam/xam_net.cpp
 +++ b/src/xam/xam_net.cpp
-@@ -42,6 +42,7 @@
+@@ -13,7 +13,9 @@
+ #include <bit>
+ #include <cstring>
+ #include <limits>
++#include <mutex>
+ #include <span>
++#include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
+@@ -42,6 +44,7 @@
  #include "xam/stub_log.h"
  #include "xam/xam_bodies.h"
  #include "xam/xam_state.h"
@@ -270,7 +280,7 @@ index 1fca837..8ceba7b 100644
  
  #if REX_PLATFORM_WIN32
  // Must be included last, it expects windows.h to be included before it.
-@@ -85,6 +86,28 @@ Pinned<SocketObject> GetSocket(u32 socket_handle) {
+@@ -85,6 +88,28 @@ Pinned<SocketObject> GetSocket(u32 socket_handle) {
    return socket;
  }
  
@@ -299,7 +309,7 @@ index 1fca837..8ceba7b 100644
  u32 CallError(const SocketObject& socket) {
    return socket.closed ? kWSAEINTR : rex::platform::GetSocketError();
  }
-@@ -124,10 +147,12 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
+@@ -124,10 +149,12 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
    if (!from_ptr || !from_len) {
      return;
    }
@@ -315,7 +325,7 @@ index 1fca837..8ceba7b 100644
    std::memcpy(from_ptr.GetHostPtr(), &from, std::min<u32>(*from_len, sizeof(from)));
    *from_len = result.from_len;
  }
-@@ -471,6 +496,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+@@ -471,6 +498,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
    }
  
    N_XSOCKADDR_IN native_to(to_ptr);
@@ -323,7 +333,7 @@ index 1fca837..8ceba7b 100644
    const int sent =
        socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
    const u32 error = sent == -1 ? CallError(*socket) : 0;
-@@ -620,7 +646,36 @@ struct XnAddrStatus {
+@@ -620,7 +648,36 @@ struct XnAddrStatus {
    static const u32 kXNetGetXNAddrTroubleshoot = 0x00008000;
  };
  
@@ -360,12 +370,28 @@ index 1fca837..8ceba7b 100644
    addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
    addr_ptr->inaOnline.s_addr = 0;
    addr_ptr->wPortOnline = 0;
-@@ -656,6 +711,13 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+@@ -651,11 +708,29 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused
+   rex::string::CopyTruncating(string_out, "666.666.666.666", string_size);
+ }
+ 
++// XNet key ids (XNKIDs) as the title registered and used them, kept raw (guest byte order).
++static std::mutex g_net_keys_mutex;
++static std::unordered_map<u32, u64> g_kid_by_in_addr;
++static u64 g_last_registered_kid = 0;
++
+ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> xn_addr,
+                                     [[maybe_unused]] MappedVoid xid, MappedVoid in_addr) {
    if (!xn_addr || !in_addr) {
      return 1;
    }
 +  if (auto* provider = GetNetProvider()) {
 +    if (auto mapped = provider->XnAddrToInAddr(FromGuest(*xn_addr))) {
++      if (xid) {
++        std::lock_guard lock(g_net_keys_mutex);
++        u64 id;
++        std::memcpy(&id, xid.GetHostPtr(), 8);
++        g_kid_by_in_addr[*mapped] = id;
++      }
 +      const u32 guest_order = htonl(*mapped);
 +      std::memcpy(in_addr.GetHostPtr(), &guest_order, sizeof(guest_order));
 +      return 0;
@@ -374,7 +400,7 @@ index 1fca837..8ceba7b 100644
    u32 addr = 0;
    std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
    if (!addr) {
-@@ -665,13 +727,70 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+@@ -665,13 +740,86 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
    return addr ? 0 : 1;
  }
  
@@ -391,7 +417,12 @@ index 1fca837..8ceba7b 100644
 +    if (xn_addr && provider->InAddrToXnAddr(in_addr, addr)) {
 +      ToGuest(addr, *xn_addr);
 +      if (xid) {
-+        std::memset(xid.GetHostPtr(), 0, 8);
++        // The key the address was reached with: the one the title mapped it under, or else the
++        // key it registered last (a peer that connected to our session used our session key).
++        std::lock_guard lock(g_net_keys_mutex);
++        auto it = g_kid_by_in_addr.find(in_addr);
++        u64 id = it != g_kid_by_in_addr.end() ? it->second : g_last_registered_kid;
++        std::memcpy(xid.GetHostPtr(), &id, 8);
 +      }
 +      return 0;
 +    }
@@ -416,12 +447,23 @@ index 1fca837..8ceba7b 100644
 +  return 2;
 +}
 +
-+u32 NetDll_XNetRegisterKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid kid,
++u32 NetDll_XNetRegisterKey_entry([[maybe_unused]] u32 caller, MappedVoid kid,
 +                                 [[maybe_unused]] MappedVoid key) {
++  if (kid) {
++    std::lock_guard lock(g_net_keys_mutex);
++    std::memcpy(&g_last_registered_kid, kid.GetHostPtr(), 8);
++  }
 +  return 0;
 +}
 +
-+u32 NetDll_XNetUnregisterKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid kid) {
++u32 NetDll_XNetUnregisterKey_entry([[maybe_unused]] u32 caller, MappedVoid kid) {
++  if (kid) {
++    std::lock_guard lock(g_net_keys_mutex);
++    u64 id;
++    std::memcpy(&id, kid.GetHostPtr(), 8);
++    if (id == g_last_registered_kid) g_last_registered_kid = 0;
++    std::erase_if(g_kid_by_in_addr, [&](const auto& e) { return e.second == id; });
++  }
 +  return 0;
 +}
 +
@@ -449,7 +491,7 @@ index 1fca837..8ceba7b 100644
  u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 port) {
    return 1;
  }
-@@ -685,6 +804,11 @@ struct XEthernetStatus {
+@@ -685,6 +833,11 @@ struct XEthernetStatus {
  };
  
  u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
@@ -461,7 +503,7 @@ index 1fca837..8ceba7b 100644
    return 0;
  }
  
-@@ -738,12 +862,96 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
+@@ -738,12 +891,96 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
    return 0;
  }
  
@@ -561,7 +603,7 @@ index 1fca837..8ceba7b 100644
  u32 NetDll_inet_addr_entry(MappedString addr_ptr) {
    if (!addr_ptr) {
      return -1;
-@@ -798,6 +1006,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
+@@ -798,6 +1035,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
    }
  
    socket->CancelReceive();
@@ -571,7 +613,7 @@ index 1fca837..8ceba7b 100644
    if (!socket->Cancel() || !CurrentTitle().objects.Close(socket_handle)) {
      CurrentThread().SetLastError(kWSAENOTSOCK);
      return -1;
-@@ -878,6 +1089,15 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+@@ -878,6 +1118,15 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
    }
  
    N_XSOCKADDR_IN native_name(name);
@@ -587,7 +629,7 @@ index 1fca837..8ceba7b 100644
  
    kernel::X_STATUS status = socket->Bind(&native_name, namelen);
    // A host can refuse a port below 1024 to a process without privileges: Linux does for every
-@@ -894,6 +1114,13 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+@@ -894,6 +1143,13 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
      CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
      return -1;
    }
@@ -601,7 +643,7 @@ index 1fca837..8ceba7b 100644
  
    return 0;
  }
-@@ -1161,6 +1388,9 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
+@@ -1161,6 +1417,9 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
    int ret =
        socket->RecvFrom(buf_ptr, buf_len, flags, &native_from, fromlen_ptr ? &native_fromlen : 0);
  
@@ -611,7 +653,7 @@ index 1fca837..8ceba7b 100644
    if (from_ptr) {
      from_ptr->sin_family = native_from.sin_family;
      from_ptr->sin_port = native_from.sin_port;
-@@ -1210,6 +1440,7 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
+@@ -1210,6 +1469,7 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
    }
  
    N_XSOCKADDR_IN native_to(to_ptr);
@@ -619,7 +661,7 @@ index 1fca837..8ceba7b 100644
    const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
    if (ret == -1) {
      SetCallError(*socket);
-@@ -1261,6 +1492,14 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
+@@ -1261,6 +1521,14 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
  REX_XAM_BODY(__imp__NetDll_XNetQosServiceLookup, rex::xam::NetDll_XNetQosServiceLookup_entry)
  REX_XAM_BODY(__imp__NetDll_XNetQosRelease, rex::xam::NetDll_XNetQosRelease_entry)
  REX_XAM_BODY(__imp__NetDll_XNetQosListen, rex::xam::NetDll_XNetQosListen_entry)

@@ -5,6 +5,7 @@
 
 #include "hod_online.h"
 
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -166,7 +167,18 @@ void HodOnline::TranslateSend(u32& ip, u16& port) {
   if (IsOnline()) engine_->TranslateSend(ip, port);
 }
 void HodOnline::TranslateRecv(u32& ip, u16& port) {
-  if (IsOnline()) engine_->TranslateRecv(ip, port);
+  if (!IsOnline()) return;
+  u32 raw_ip = ip;
+  u16 raw_port = port;
+  engine_->TranslateRecv(ip, port);
+  if (net::Engine::IsVirtual(ip)) {
+    std::lock_guard lock(mutex_);
+    if (traced_recv_.insert(ip).second) {
+      REXLOG_INFO("online: the game read a datagram from {}:{} (loopback port {})", net::IpToString(ip),
+                  port, raw_port);
+    }
+  }
+  (void)raw_ip;
 }
 
 // ---- XNet ---------------------------------------------------------------------------------
@@ -204,6 +216,8 @@ std::optional<u32> HodOnline::GetTitleXnAddr(rex::xam::NetXnAddr& addr) {
 std::optional<u32> HodOnline::XnAddrToInAddr(const rex::xam::NetXnAddr& addr) {
   if (!IsOnline()) return std::nullopt;
   u32 ip = net::Engine::IsVirtual(addr.ina_online) ? addr.ina_online : addr.ina;
+  REXLOG_INFO("online: XNetXnAddrToInAddr(ina {}, online {}) -> {}", net::IpToString(addr.ina),
+              net::IpToString(addr.ina_online), net::IpToString(ip));
   if (!net::Engine::IsVirtual(ip)) return std::nullopt;
   engine_->Connect(ip);
   return ip;
@@ -211,6 +225,7 @@ std::optional<u32> HodOnline::XnAddrToInAddr(const rex::xam::NetXnAddr& addr) {
 
 bool HodOnline::InAddrToXnAddr(u32 in_addr, rex::xam::NetXnAddr& addr) {
   if (!IsOnline() || !net::Engine::IsVirtual(in_addr)) return false;
+  REXLOG_INFO("online: XNetInAddrToXnAddr({})", net::IpToString(in_addr));
   addr = XnAddrFor(in_addr);
   return true;
 }
@@ -223,7 +238,14 @@ bool HodOnline::Connect(u32 in_addr) {
 
 std::optional<u32> HodOnline::GetConnectStatus(u32 in_addr) {
   if (!IsOnline() || !net::Engine::IsVirtual(in_addr)) return std::nullopt;
-  return u32(engine_->ConnectStatus(in_addr));
+  u32 status = u32(engine_->ConnectStatus(in_addr));
+  std::lock_guard lock(mutex_);
+  auto [it, added] = connect_status_.try_emplace(in_addr, ~0u);
+  if (it->second != status) {
+    it->second = status;
+    REXLOG_INFO("online: XNetGetConnectStatus({}) = {}", net::IpToString(in_addr), status);
+  }
+  return status;
 }
 
 std::optional<u32> HodOnline::QosListen(u64 kid, const std::vector<u8>& data, u32 flags) {
@@ -251,6 +273,7 @@ std::optional<rex::xam::INetProvider::QosResult> HodOnline::QosLookup(
     u64 kid, const rex::xam::NetXnAddr& host) {
   if (!IsOnline()) return std::nullopt;
   auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(kid) + "/qos");
+  REXLOG_INFO("online: XNetQosLookup({}) -> {}", net::IpToString(host.ina), r.status);
   if (!r.ok()) return std::nullopt;
   QosResult result;
   std::string enc = r.body.value("data", "");
@@ -283,8 +306,19 @@ std::optional<rex::xam::INetProvider::QosResult> HodOnline::QosLookup(
 
 // ---- XSession -----------------------------------------------------------------------------
 
-std::optional<u32> HodOnline::HandleMessage(u32 app, u32 message, u32 buf, u32) {
+std::optional<u32> HodOnline::HandleMessage(u32 app, u32 message, u32 buf, u32 size) {
   if (app != kXgiApp || !IsOnline() || !buf) return std::nullopt;
+  auto r = HandleXgi(message, buf);
+  if (message >= 0x000B0010) {
+    // Session calls are rare; log them so a first run shows what the game does.
+    char result[16];
+    std::snprintf(result, sizeof(result), r ? "%08X" : "SDK", r ? *r : 0u);
+    REXLOG_INFO("online: XGI {:08X} -> {}", message, result);
+  }
+  return r;
+}
+
+std::optional<u32> HodOnline::HandleXgi(u32 message, u32 buf) {
   switch (message) {
     case 0x000B0006:
       CaptureContext(buf);

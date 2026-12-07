@@ -432,6 +432,11 @@ void Engine::OnGhostPacket(Ghost& g, const Addr& from, std::span<const uint8_t> 
   auto vp = vport_by_game_port_.find(from.port);
   uint16_t src_port = vp != vport_by_game_port_.end() ? vp->second : from.port;
   uint32_t me = lobby_.vip();
+  if (!g.logged_out) {
+    g.logged_out = true;
+    Log("game sends to " + VipToString(g.vip) + ":" + std::to_string(g.vport) + " from port " +
+        std::to_string(src_port) + " (" + std::to_string(data.size()) + " bytes)");
+  }
   if (g.vip == me) {
     DeliverToGame(me, src_port, g.vport, data);
     return;
@@ -565,8 +570,22 @@ void Engine::OnPeerPacket(const Path& path, std::span<const uint8_t> d) {
 void Engine::DeliverToGame(uint32_t src_vip, uint16_t src_port, uint16_t dst_port,
                            std::span<const uint8_t> payload) {
   auto it = game_port_by_vport_.find(dst_port);
-  if (it == game_port_by_vport_.end()) return;
+  if (it == game_port_by_vport_.end()) {
+    Log("dropped a datagram for port " + std::to_string(dst_port) + ": no game socket there");
+    return;
+  }
   Ghost* g = GhostFor(src_vip, src_port);
+  if (g && !g->logged_in) {
+    g->logged_in = true;
+    std::string hex;
+    for (size_t i = 0; i < payload.size() && i < 64; ++i) {
+      static const char* d = "0123456789abcdef";
+      hex += d[payload[i] >> 4];
+      hex += d[payload[i] & 15];
+    }
+    Log("game receives from " + VipToString(src_vip) + ":" + std::to_string(src_port) + " on port " +
+        std::to_string(dst_port) + " (" + std::to_string(payload.size()) + " bytes: " + hex + ")");
+  }
   if (g) g->sock.SendTo({kLoopback, it->second}, payload);
 }
 

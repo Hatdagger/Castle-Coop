@@ -96,6 +96,7 @@ class Engine {
     UdpSocket sock;
     uint32_t vip;
     uint16_t vport;
+    bool logged_out = false, logged_in = false;  // first datagram each way, for the log
   };
   struct Path {
     Addr addr;
