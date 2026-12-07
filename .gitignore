@@ -17,3 +17,4 @@
 /android/local.properties
 # Microsoft CRT/SDK download cache from xwin (licensed; never commit)
 /.xwin-cache/
+__pycache__/

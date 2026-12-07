@@ -7,8 +7,10 @@
 //               every module its own function table range, run codegen again
 //   3. compile  compile the generated C++ in parallel and link hod_game plus one library per
 //               DLC module
+//   4. export   (optional, --export) copy the unpacked game files next to the pack, for a PC that
+//               builds the pack for an Android device (scripts/make_pc_android_builder.py)
 // It runs the same way on Windows, Linux and Android (where the launcher starts it). How to call
-// the compiler comes from a plan file that the app's own build writes (cmake/builder_plan.cmake).
+// the compiler comes from the kit's plan.txt (scripts/make_builder_kit.py).
 //
 // Progress goes to stdout as lines the launcher reads:
 //   STAGE <name>
@@ -26,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -52,9 +55,48 @@ namespace fs = std::filesystem;
 namespace {
 
 std::mutex g_out_mutex;
+// --console: progress for a person at a terminal instead of the launcher's protocol.
+bool g_console = false;
+std::string g_stage;
+bool g_progress_line = false;
+
+const char* StageTitle(const std::string& stage) {
+  if (stage == "extract") return "Unpacking your game packages";
+  if (stage == "codegen") return "Recompiling the game code";
+  if (stage == "compile") return "Compiling and linking (the long part)";
+  if (stage == "export") return "Copying the game files next to the pack";
+  return "";
+}
 
 void Say(const std::string& line) {
   std::lock_guard lock(g_out_mutex);
+  if (g_console) {
+    if (line.rfind("PROGRESS ", 0) == 0) {
+      unsigned long done = 0, total = 0;
+      std::sscanf(line.c_str() + 9, "%lu %lu", &done, &total);
+      std::printf("\r  %lu of %lu", done, total);
+      g_progress_line = true;
+      std::fflush(stdout);
+      return;
+    }
+    if (g_progress_line) std::fputc('\n', stdout);
+    g_progress_line = false;
+    if (line.rfind("STAGE ", 0) == 0) {
+      g_stage = line.substr(6);
+      std::printf("%s...\n", StageTitle(g_stage));
+    } else if (line.rfind("DONE ", 0) == 0) {
+      const long secs = std::atol(line.c_str() + 5);
+      std::printf("Finished in %ld min %ld s.\n", secs / 60, secs % 60);
+    } else if (line.rfind("ERROR ", 0) == 0) {
+      std::printf("ERROR: %s\n", line.c_str() + 6);
+    } else if (line.rfind("WARN ", 0) == 0) {
+      std::printf("Note: %s\n", line.c_str() + 5);
+    } else {
+      std::printf("%s\n", line.c_str());
+    }
+    std::fflush(stdout);
+    return;
+  }
   std::fputs(line.c_str(), stdout);
   std::fputc('\n', stdout);
   std::fflush(stdout);
@@ -95,7 +137,9 @@ int Run(const std::vector<std::string>& args, const fs::path& log = {}) {
 #if defined(_WIN32)
   std::wstring cmd;
   for (const std::string& a : args) {
-    std::wstring w(a.begin(), a.end());
+    // Paths come from fs::path::string(), which is in the ANSI code page on Windows.
+    std::wstring w(MultiByteToWideChar(CP_ACP, 0, a.data(), static_cast<int>(a.size()), nullptr, 0), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, a.data(), static_cast<int>(a.size()), w.data(), static_cast<int>(w.size()));
     if (!cmd.empty()) cmd += L' ';
     if (w.find_first_of(L" \t\"") == std::wstring::npos && !w.empty()) {
       cmd += w;
@@ -205,26 +249,38 @@ struct Options {
   std::set<std::string> steps{"extract", "codegen", "compile"};
   std::set<std::string> only;  // Build only these libraries (testing, partial rebuilds).
   std::map<std::string, std::string> vars;  // --var NAME=value, used as {NAME} in the plan.
+  fs::path export_dir;  // --export: also put the unpacked game files here, next to the pack.
 };
 
 // The plan, written by the app's build: key=value lines, values may use {KIT} {WORK} {OUT}.
 struct Plan {
   std::map<std::string, std::string> values;
 
-  std::string Get(const std::string& key, const Options& o) const {
+  bool Has(const std::string& key) const { return values.count(key) != 0; }
+
+  // The value split into arguments, then {KIT} and the other names filled in per argument, so
+  // folders with spaces in their names stay one argument.
+  std::vector<std::string> Args(const std::string& key, const Options& o) const {
     auto it = values.find(key);
     if (it == values.end()) Fail("plan has no " + key);
-    std::string v = it->second;
-    auto sub = [&v](const std::string& from, const std::string& to) {
-      for (size_t pos = 0; (pos = v.find(from, pos)) != std::string::npos; pos += to.size()) {
-        v.replace(pos, from.size(), to);
-      }
-    };
-    sub("{KIT}", o.kit.generic_string());
-    sub("{WORK}", o.work.generic_string());
-    sub("{OUT}", o.out.generic_string());
-    for (const auto& [name, value] : o.vars) sub("{" + name + "}", value);
-    return v;
+    std::vector<std::string> args = SplitArgs(it->second);
+    for (std::string& v : args) {
+      auto sub = [&v](const std::string& from, const std::string& to) {
+        for (size_t pos = 0; (pos = v.find(from, pos)) != std::string::npos; pos += to.size()) {
+          v.replace(pos, from.size(), to);
+        }
+      };
+      sub("{KIT}", o.kit.generic_string());
+      sub("{WORK}", o.work.generic_string());
+      sub("{OUT}", o.out.generic_string());
+      for (const auto& [name, value] : o.vars) sub("{" + name + "}", value);
+    }
+    return args;
+  }
+
+  std::string Get(const std::string& key, const Options& o) const {
+    std::vector<std::string> args = Args(key, o);
+    return args.empty() ? std::string() : args.front();
   }
 };
 
@@ -467,8 +523,8 @@ void Compile(const Options& o, const Plan& plan) {
   std::atomic<size_t> next{0};
   std::atomic<size_t> done{0};
   std::atomic<bool> failed{false};
-  const std::vector<std::string> cxx = SplitArgs(plan.Get("cxx", o));
-  const std::vector<std::string> cxxflags = SplitArgs(plan.Get("cxxflags", o));
+  const std::vector<std::string> cxx = plan.Args("cxx", o);
+  const std::vector<std::string> cxxflags = plan.Args("cxxflags", o);
   auto worker = [&] {
     for (size_t i; !failed && (i = next++) < jobs.size();) {
       const Job& job = jobs[i];
@@ -505,9 +561,9 @@ void Compile(const Options& o, const Plan& plan) {
   for (auto& t : threads) t.join();
   if (failed) std::exit(1);
 
-  const std::vector<std::string> ld = SplitArgs(plan.Get("ld", o));
-  const std::vector<std::string> ldflags = SplitArgs(plan.Get("ldflags", o));
-  const std::string prefix = plan.Get("lib_prefix", o);
+  const std::vector<std::string> ld = plan.Args("ld", o);
+  const std::vector<std::string> ldflags = plan.Args("ldflags", o);
+  const std::string prefix = plan.Has("lib_prefix") ? plan.Get("lib_prefix", o) : "";
   const std::string suffix = plan.Get("lib_suffix", o);
   fs::create_directories(o.out);
   next = 0;
@@ -548,15 +604,46 @@ void Compile(const Options& o, const Plan& plan) {
   for (unsigned t = 0; t < o.jobs; ++t) linkers.emplace_back(link_worker);
   for (auto& t : linkers) t.join();
   if (failed) std::exit(1);
-  // The app checks this stamp to know the pack is complete.
-  WriteFile(o.out / "hod_game_pack.txt", "version=1\nlibraries=" + std::to_string(libs.size()) + "\n");
+  // The app checks this stamp to know the pack is complete. kit.txt says what the pack was built
+  // for (target, and abi: which build of the app's own libraries it links against).
+  std::string stamp = "version=1\nlibraries=" + std::to_string(libs.size()) + "\n";
+  if (fs::is_regular_file(o.kit / "kit.txt")) {
+    std::string kit = ReadFile(o.kit / "kit.txt");
+    if (!kit.empty() && kit.back() != '\n') kit += '\n';
+    stamp += kit;
+  }
+  stamp += "built=" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::system_clock::now().time_since_epoch()).count()) + "\n";
+  WriteFile(o.out / "hod_game_pack.txt", stamp);
+}
+
+// ---- 4. export (building on a PC for another device) ------------------------------------------
+
+// Puts the unpacked game files next to the pack, so the whole folder can go to the device as is.
+void Export(const Options& o) {
+  Say("STAGE export");
+  std::error_code ec;
+  const char* dirs[] = {"assets", "assets_update", "user"};
+  size_t done = 0;
+  for (const char* name : dirs) {
+    const fs::path from = o.work / name;
+    const fs::path to = o.export_dir / name;
+    if (!fs::is_directory(from)) Fail("nothing to export: " + from.string() + " is missing");
+    fs::remove_all(to, ec);
+    fs::create_directories(to, ec);
+    fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) Fail("copying " + from.string() + " to " + to.string() + " failed: " + ec.message());
+    Say("PROGRESS " + std::to_string(++done) + " " + std::to_string(std::size(dirs)));
+  }
 }
 
 void Usage() {
   std::fputs(
       "usage: hod_builder --content <dir> --work <dir> --out <dir> --kit <dir> --rexglue <path>\n"
       "                   [--jobs <n>] [--steps extract,codegen,compile] [--only lib1,lib2]\n"
-      "                   [--var NAME=value ...]  ({NAME} in plan.txt)\n",
+      "                   [--var NAME=value ...]  ({NAME} in plan.txt)\n"
+      "                   [--export <dir>]  (copy the unpacked game files there too)\n"
+      "                   [--console]  (progress for a terminal instead of the launcher)\n",
       stderr);
   std::exit(2);
 }
@@ -576,6 +663,8 @@ int main(int argc, char** argv) {
     else if (a == "--out") o.out = value();
     else if (a == "--kit") o.kit = value();
     else if (a == "--rexglue") o.rexglue = value();
+    else if (a == "--export") o.export_dir = value();
+    else if (a == "--console") g_console = true;
     else if (a == "--jobs") o.jobs = static_cast<unsigned>(std::stoul(value()));
     else if (a == "--var") {
       const std::string v = value();
@@ -608,6 +697,10 @@ int main(int argc, char** argv) {
   }
   if (o.steps.count("compile")) {
     Compile(o, LoadPlan(o.kit / "plan.txt"));
+  }
+  if (!o.export_dir.empty()) {
+    o.export_dir = fs::absolute(o.export_dir);
+    Export(o);
   }
   const auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count();
   Say("DONE " + std::to_string(secs));

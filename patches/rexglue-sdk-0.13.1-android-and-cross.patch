@@ -1,14 +1,18 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index c405272b..11cdba66 100644
+index c405272b..586a168f 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -301,6 +301,11 @@ add_compile_options(
+@@ -301,6 +301,15 @@ add_compile_options(
    -Wall -Wextra -Wshadow -Wshadow-field -Wshadow-field-in-constructor-modified -Werror
  )
  
 +if (WIN32 AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "20.0")
 +  # GetProcAddress results are cast to their real function types throughout the Windows code.
 +  add_compile_options(-Wno-cast-function-type-mismatch)
++endif ()
++if (WIN32)
++  # std::getenv (REX_LIBRARY_PATH) is fine here; the MSVC CRT marks it unsafe.
++  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 +endif ()
 +
  add_subdirectory(src/base)

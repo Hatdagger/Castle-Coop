@@ -13,6 +13,7 @@ plan.txt keys (values may use {KIT} {WORK} {OUT}; {NAME} in ldflags is the libra
   cxx, cxxflags, ld, ldflags, lib_prefix, lib_suffix
 """
 import argparse
+import hashlib
 import pathlib
 import shutil
 
@@ -58,6 +59,21 @@ PLATFORMS = {
         "extra_libs": "{BIN}/libc++_shared.so -latomic -lm",
     },
 }
+
+
+# The app libraries a game pack links against. Their hash is the pack's abi: a pack only loads in
+# an app whose libraries are these exact files (the Android app checks it, GameBuilder.packFits).
+ABI_LIBS = ("librexxam.so", "librexxbdm.so", "librexapp.so", "librexkernel.so", "librexppc.so",
+            "librexbase.so", "libc++_shared.so")
+
+
+def abi_id(libs: dict) -> str:
+    """libs: file name -> contents, for every name in ABI_LIBS."""
+    h = hashlib.sha256()
+    for name in ABI_LIBS:
+        h.update(name.encode() + b"\0")
+        h.update(hashlib.sha256(libs[name]).digest())
+    return h.hexdigest()[:16]
 
 
 def copy_headers(src: pathlib.Path, dst: pathlib.Path) -> None:
@@ -107,6 +123,9 @@ def main() -> int:
     ap.add_argument("--clang-resource", type=pathlib.Path,
                     help="resource folder of the clang that runs on the device (lib/clang/<ver>); "
                          "its headers must come from that same clang build")
+    ap.add_argument("--abi-libs", type=pathlib.Path,
+                    help="android-arm64: the app's libraries as they go into the APK; their hash "
+                         "goes in kit.txt (abi=) and every pack's stamp")
     a = ap.parse_args()
     p = PLATFORMS[a.platform]
     out = a.out
@@ -146,6 +165,10 @@ def main() -> int:
         f"lib_suffix={p['lib_suffix']}",
     ]
     (out / "plan.txt").write_text("\n".join(plan) + "\n")
+    kit_txt = f"target={a.platform}\n"
+    if a.abi_libs:
+        kit_txt += f"abi={abi_id({n: (a.abi_libs / n).read_bytes() for n in ABI_LIBS})}\n"
+    (out / "kit.txt").write_text(kit_txt)
     print(f"kit written to {out}")
     return 0
 
