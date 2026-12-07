@@ -585,7 +585,7 @@ index eab58871..705d146c 100644
        default:
          REX_UNHANDLED_CASE(surface_type);
 diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
-index bf5fa602..b5ea0410 100644
+index bf5fa602..ac082158 100644
 --- a/src/hid/keyboard_mouse_pad.cpp
 +++ b/src/hid/keyboard_mouse_pad.cpp
 @@ -17,6 +17,11 @@
@@ -600,7 +600,7 @@ index bf5fa602..b5ea0410 100644
  #include "hid/input_internal.h"
  
  namespace rex::hid::detail {
-@@ -172,6 +177,65 @@ constexpr std::array<std::pair<size_t, u16>, 15> kButtonBinds = {{
+@@ -172,6 +177,86 @@ constexpr std::array<std::pair<size_t, u16>, 15> kButtonBinds = {{
      {kBindDPadRight, rex::hid::kPadDPadRight},
  }};
  
@@ -609,12 +609,33 @@ index bf5fa602..b5ea0410 100644
 +// LT RT LS RS UP DOWN LEFT RIGHT (D-pad) and LX=<-1..1> LY=<-1..1> RX=<-1..1> RY=<-1..1>.
 +// An empty file is a pad with nothing pressed. A test harness rewrites it to press and release.
 +std::optional<rex::hid::PadState> ReadTestPad() {
-+  static const char* const path = std::getenv("REX_TEST_PAD_FILE");
-+  if (!path || !*path) {
++  static const std::string path = [] {
++#if defined(_WIN32)
++    char* value = nullptr;
++    size_t size = 0;
++    std::string result;
++    if (_dupenv_s(&value, &size, "REX_TEST_PAD_FILE") == 0 && value) {
++      result = value;
++    }
++    std::free(value);
++    return result;
++#else
++    const char* value = std::getenv("REX_TEST_PAD_FILE");
++    return std::string(value ? value : "");
++#endif
++  }();
++  if (path.empty()) {
 +    return std::nullopt;
 +  }
 +  rex::hid::PadState state;
-+  std::FILE* f = std::fopen(path, "rb");
++#if defined(_WIN32)
++  std::FILE* f = nullptr;
++  if (fopen_s(&f, path.c_str(), "rb") != 0) {
++    f = nullptr;
++  }
++#else
++  std::FILE* f = std::fopen(path.c_str(), "rb");
++#endif
 +  if (!f) {
 +    return state;
 +  }
@@ -666,7 +687,7 @@ index bf5fa602..b5ea0410 100644
  Error NotConnected() {
    return Error(ErrorCategory::kNotFound, "keyboard and mouse emulation is off");
  }
-@@ -259,6 +323,10 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
+@@ -259,6 +344,10 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
                                     "passthrough keeps the user free for a pad");
    }
  
