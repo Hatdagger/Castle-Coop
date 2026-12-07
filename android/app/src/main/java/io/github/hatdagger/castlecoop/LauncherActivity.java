@@ -443,6 +443,7 @@ public class LauncherActivity extends Activity {
         status.setText(found != null || packages != null ? head
                 : head + "\nLooked in:\n" + sb);
         gameDir = found != null ? found : packages;
+        if (importPcPack(found)) return;
         boolean pack = GameBuilder.packReady(this);
         boolean canStart = found != null && pack;
         start.setEnabled(canStart);
@@ -458,6 +459,44 @@ public class LauncherActivity extends Activity {
                     : allFiles ? nameRow : access).requestFocus();
         }
         if (logScroll.getVisibility() != View.VISIBLE) log.setText(readLastLog());
+    }
+
+    private boolean importing;
+    private String importMessage = "";
+
+    /**
+     * A game pack built on a PC (CastleCoop/pack) is copied into the app the first time the
+     * launcher sees it. Returns true while that runs; refresh() is called again when it is done.
+     */
+    private boolean importPcPack(File found) {
+        if (importing) {
+            status.setText("Installing the game pack built on your PC...");
+            return true;
+        }
+        File from = found == null || builder.running() ? null : GameBuilder.pcPackToImport(this, found);
+        if (from == null) {
+            if (!importMessage.isEmpty()) status.setText(status.getText() + "\n" + importMessage);
+            importMessage = "";
+            return false;
+        }
+        importing = true;
+        status.setText("Installing the game pack built on your PC...");
+        start.setEnabled(false);
+        new Thread(() -> {
+            String error = GameBuilder.importPack(this, from);
+            runOnUiThread(() -> {
+                importing = false;
+                importMessage = error != null ? error : "Installed the game pack built on your PC.";
+                if (error == null) {
+                    getSharedPreferences("castlecoop", MODE_PRIVATE).edit()
+                            .putString("last_build", "Last build: made on a PC, installed from "
+                                    + from.getPath())
+                            .putString("build_error_log", "").commit();
+                }
+                refresh();
+            });
+        }, "PackImport").start();
+        return true;
     }
 
     /** A CastleCoop folder that has packages but nothing unpacked yet. */

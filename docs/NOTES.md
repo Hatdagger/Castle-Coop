@@ -24,3 +24,25 @@
 - `scripts/gen_dlc_modules.py` writes one `[[modules]]` entry per DLC DLL, 110 in all, with `guest_path` set to the path inside the package (such as `dll/enemy/DLL_FCbat.dll`). The game loads them from the drive it mounts for the package, and ReXGlue drops the drive name when it matches a loaded XEX to a recompiled module.
 - All 116 modules (6 base + 110 DLC) recompile with no analysis errors and build. The game still boots to the title screen with all of them registered. Loading them in play is untested.
 - Four boss DLLs share the base address 0x8BF00000. They load one at a time, so this should be fine, but watch for it if two are ever loaded together.
+
+## Building the Android game pack on a PC (2026-12-07)
+
+Fallback for when "Build game" on the device fails or is too slow. `scripts/make_pc_android_builder.py`
+packages a Windows or Linux tool from a finished Android APK:
+
+- `kit/`: the APK's own builder kit (`assets/kit.zip`) plus the APK's `librex*.so` and
+  `libc++_shared.so` in `kit/bin`, which the pack links against. `kit.txt` holds `abi=`, a hash of
+  those libraries; it goes into the pack's stamp and the app refuses a pack with another abi
+  (`GameBuilder.packFits`). `scripts/build_android_app.sh` writes the same value to `assets/abi.txt`
+  and checks it against the finished APK.
+- `kit/llvm`: clang and lld from the official LLVM 21.1.8 release, the same version as the clang in
+  the APK. Objects built on the PC match the device's byte for byte apart from the `.comment`
+  version string (checked by compiling `hod_init.cpp` with the APK's `libclang.so` under qemu).
+- `tools/`: `hod_builder` and `rexglue` for the PC. On Linux, lld's libxml2/ICU and rexglue's SDK
+  modules sit next to them with `$ORIGIN` run paths.
+
+The tool runs `hod_builder --console ... --export CastleCoop`, which also copies the unpacked game
+files next to the pack. The player copies `CastleCoop` to the device; the launcher copies
+`CastleCoop/pack` into app-private storage the first time it sees that stamp.
+
+Windows needs the VC++ 2022 redistributable (rexglue and the builder use the DLL CRT).

@@ -54,11 +54,106 @@ final class GameBuilder {
     static boolean packReady(Context c) {
         File stamp = new File(packDir(c), "hod_game_pack.txt");
         if (!stamp.isFile() || !new File(packDir(c), "libhod_game.so").isFile()) return false;
-        try {
-            String text = new String(java.nio.file.Files.readAllBytes(stamp.toPath()), "UTF-8");
-            return text.contains("version=" + PACK_VERSION + "\n");
+        return packFits(c, readText(stamp)) == null;
+    }
+
+    /**
+     * Why a pack with this stamp cannot run in this app, or null when it can. The abi line names
+     * the build of the app's own libraries the pack links against (assets/abi.txt, written with
+     * the kit by scripts/make_builder_kit.py).
+     */
+    static String packFits(Context c, String stamp) {
+        if (stamp == null || !stamp.contains("version=" + PACK_VERSION + "\n")) {
+            return "it was made for another version of Castle Coop";
+        }
+        if (stamp.contains("target=") && !stamp.contains("target=android-arm64\n")) {
+            return "it was not made for Android";
+        }
+        String abi = appAbi(c);
+        if (abi != null && !stamp.contains("abi=" + abi + "\n")) {
+            return "it was made for another version of the app (rebuild it with the PC builder "
+                    + "that matches app " + versionName(c) + ")";
+        }
+        return null;
+    }
+
+    private static String appAbi(Context c) {
+        try (InputStream in = c.getAssets().open("abi.txt")) {
+            byte[] buf = new byte[256];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, "UTF-8").trim() : null;
         } catch (Exception e) {
-            return false;
+            return null;
+        }
+    }
+
+    private static String versionName(Context c) {
+        try {
+            return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    static String readText(File f) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ---- A pack built on a PC (scripts/make_pc_android_builder.py) ----------------------------
+    //
+    // The PC builder writes <CastleCoop>/pack next to the unpacked game files. Code may only run
+    // from app-private storage, so the app copies the pack into files/pack. It remembers the stamp
+    // it copied, so a pack built on the device later is not replaced by the same PC pack again.
+
+    static final String PREF_IMPORTED = "imported_pc_pack";
+
+    /** The PC-built pack in the game folder when it is new to this app, else null. */
+    static File pcPackToImport(Context c, File gameDir) {
+        if (gameDir == null) return null;
+        File dir = new File(gameDir, "pack");
+        String stamp = readText(new File(dir, "hod_game_pack.txt"));
+        if (stamp == null || !new File(dir, "libhod_game.so").isFile()) return null;
+        String last = c.getSharedPreferences("castlecoop", Context.MODE_PRIVATE)
+                .getString(PREF_IMPORTED, "");
+        return stamp.equals(last) ? null : dir;
+    }
+
+    /** Copies a PC-built pack into files/pack. Returns null when it worked, else why not. */
+    static String importPack(Context c, File from) {
+        String stamp = readText(new File(from, "hod_game_pack.txt"));
+        String why = packFits(c, stamp);
+        // Remember it either way, so the same pack is not tried on every visit.
+        c.getSharedPreferences("castlecoop", Context.MODE_PRIVATE).edit()
+                .putString(PREF_IMPORTED, stamp == null ? "" : stamp).commit();
+        if (why != null) return "The game pack in " + from.getPath() + " can't be used: " + why + ".";
+        File out = packDir(c);
+        File tmp = new File(c.getFilesDir(), "pack.importing");
+        deleteTree(tmp);
+        tmp.mkdirs();
+        try {
+            File[] libs = from.listFiles((d, n) -> n.endsWith(".so"));
+            if (libs == null || libs.length == 0) return "No libraries in " + from.getPath() + ".";
+            byte[] buf = new byte[1 << 20];
+            for (File f : libs) {
+                try (InputStream in = new java.io.FileInputStream(f);
+                     OutputStream o = new FileOutputStream(new File(tmp, f.getName()))) {
+                    for (int n; (n = in.read(buf)) > 0;) o.write(buf, 0, n);
+                }
+            }
+            // The stamp goes last: without it the pack does not count as ready.
+            try (OutputStream o = new FileOutputStream(new File(tmp, "hod_game_pack.txt"))) {
+                o.write(stamp.getBytes("UTF-8"));
+            }
+            deleteTree(out);
+            if (!tmp.renameTo(out)) return "Could not move the pack into place.";
+            return null;
+        } catch (Exception e) {
+            deleteTree(tmp);
+            return "Copying the game pack failed: " + e;
         }
     }
 

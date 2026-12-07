@@ -39,10 +39,24 @@ assets="$root/out/android-app-assets"
 rm -rf "$assets" "$build/kit" && mkdir -p "$assets"
 python3 "$root/scripts/make_builder_kit.py" --platform android-arm64 --sdk "$REXSDK_DIR" \
   --sdk-build "$build/rexglue-sdk" --sdk-libs "$REXSDK_DIR/out/linux-arm64" \
-  --ndk "$ANDROID_NDK" --clang-resource "$(echo "$LLVM_ANDROID"/lib/clang/*)" --out "$build/kit"
+  --ndk "$ANDROID_NDK" --clang-resource "$(echo "$LLVM_ANDROID"/lib/clang/*)" --abi-libs "$libs" \
+  --out "$build/kit"
+# The app checks a pack's abi against this before it loads or imports it (GameBuilder.packFits).
+sed -n 's/^abi=//p' "$build/kit/kit.txt" > "$assets/abi.txt"
 (cd "$build/kit" && zip -qr -9 "$assets/kit.zip" .)
 
 (cd "$root/android" && REXSDK_DIR="$REXSDK_DIR" HOD_ANDROID_LIBS="$root/out/android-app-libs" \
   HOD_ANDROID_ASSETS="$assets" gradle --no-daemon assembleRelease)
 cp "$root/android/app/build/outputs/apk/release/app-release.apk" "$root/out/castle-coop-app-arm64.apk"
+# The PC builder (scripts/make_pc_android_builder.py) is made from this APK and checks the same.
+ROOT="$root" python3 - "$root/out/castle-coop-app-arm64.apk" <<'PY'
+import os, sys, zipfile
+sys.path.insert(0, os.path.join(os.environ["ROOT"], "scripts"))
+import make_builder_kit as kit
+with zipfile.ZipFile(sys.argv[1]) as z:
+    libs = {n: z.read(f"lib/arm64-v8a/{n}") for n in kit.ABI_LIBS}
+    want = z.read("assets/abi.txt").decode().strip()
+if kit.abi_id(libs) != want:
+    raise SystemExit("the APK's libraries do not match assets/abi.txt")
+PY
 echo "APK: $root/out/castle-coop-app-arm64.apk"
