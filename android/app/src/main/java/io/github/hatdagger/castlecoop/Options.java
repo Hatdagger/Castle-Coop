@@ -67,6 +67,7 @@ final class Options {
     /** Flags for the game. They come after CastleCoop/args.txt, so they win over it. */
     String[] toArgs() {
         List<String> args = new ArrayList<>();
+        args.add("--kernel.gamertag=" + name());  // The name the game shows.
         args.add("--online.gamertag=" + name());
         args.add("--gpu.resolution_scale_x=" + scale());
         args.add("--gpu.resolution_scale_y=" + scale());
