@@ -78,7 +78,7 @@ HodOnline::HodOnline(const OnlineSettings& settings) : settings_(settings) {}
 
 HodOnline::~HodOnline() { Stop(); }
 
-void HodOnline::Start(const std::filesystem::path& user_root) {
+void HodOnline::Start(const std::filesystem::path& user_root, const std::string& profile_name) {
   if (!settings_.enabled.Get()) return;
   if (settings_.lobby.Get().empty()) {
     REXLOG_WARN("online: online.enabled is set but online.lobby is empty, staying offline");
@@ -99,7 +99,12 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
   }
   // Online XUIDs start with 0x0009; bits 54 and 55 must stay clear.
   xuid_ = 0x0009000000000000ull | (machine_id_ & 0x0000FFFFFFFFFFFFull);
-  gamertag_ = settings_.gamertag.Get().substr(0, 15);
+  gamertag_ = settings_.gamertag.Get();
+  if ((gamertag_.empty() || gamertag_ == "Player") && !profile_name.empty() && profile_name != "User") {
+    gamertag_ = profile_name;
+  }
+  if (gamertag_.empty()) gamertag_ = "Player";
+  gamertag_ = gamertag_.substr(0, 15);
 
   // online.lobby = xenia: Xenia Netplay's server, game packets go straight to public IPs.
   if (net::XeniaApi::IsXeniaLobby(settings_.lobby.Get())) {

@@ -137,7 +137,7 @@ Deploying needs a Cloudflare account; see `online/lobby/README.md`. Nothing is d
 |---|---|---|
 | `online.enabled` | `false` | Go online at start |
 | `online.lobby` | `""` | `xenia`, `xenia:<url>`, `lan`, or a Castle Coop lobby URL (see above) |
-| `online.gamertag` | `Player` | Name other players see, 15 characters at most |
+| `online.gamertag` | `Player` | Name other players see, 15 characters at most. Left at `Player`, the profile name (`kernel.gamertag`, which the launcher sets) is used |
 | `online.udp_port` | `0` | Port of the engine's UDP socket, 0 picks one. Xenia Netplay: the local port the game's port 1000 is bound on (0 means 1000 on Windows, 41000 elsewhere) |
 | `online.upnp` | `true` | Xenia Netplay: open UDP 1000 on the router with UPnP |
 | `online.relay_only` | `false` | Send everything through the relay (testing) |

@@ -20,13 +20,22 @@ class HodApp : public rex::app::TitleApp {
       return r;
     }
     if (auto r = TitleApp::OnConfigure(settings); !r) return r;
+    settings_ = &settings;
     return settings.Register(online_settings_);
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     if (auto r = TitleApp::OnTitleLaunch(title); !r) return r;
     // Online play (docs/ONLINE.md): off unless online.enabled and online.lobby are set.
-    online_.Start(REX_PATHS().user_root.Get());
+    // The profile name (kernel.gamertag, set by the launcher) is the online name too, unless
+    // online.gamertag says otherwise.
+    std::string profile_name;
+    if (settings_) {
+      if (auto found = settings_->Find("kernel.gamertag")) {
+        if (auto* s = dynamic_cast<rex::Setting<std::string>*>(*found)) profile_name = s->Get();
+      }
+    }
+    online_.Start(REX_PATHS().user_root.Get(), profile_name);
     return {};
   }
 
@@ -36,6 +45,7 @@ class HodApp : public rex::app::TitleApp {
   }
 
  private:
+  rex::SettingsRegistry* settings_ = nullptr;
   castle::OnlineSettings online_settings_;
   castle::HodOnline online_{online_settings_};
 };

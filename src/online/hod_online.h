@@ -37,7 +37,9 @@ class OnlineSettings : public rex::SettingOwner {
               "xenia (Xenia Netplay's public server), xenia:<url> (another Xenia-WebServices server), "
               "lan (local network, no server), or a Castle Coop lobby URL",
               rex::kInitOnly);
-  REX_SETTING(std::string, gamertag, "Player", "Name other players see (15 characters at most)",
+  REX_SETTING(std::string, gamertag, "Player",
+              "Name other players see (15 characters at most); left at Player, the profile name "
+              "(kernel.gamertag) is used",
               rex::kInitOnly);
   REX_SETTING(u32, udp_port, 0,
               "UDP port for game traffic, 0 picks one (Xenia Netplay: the local port for the game's "
@@ -56,7 +58,7 @@ class HodOnline final : public rex::xam::INetProvider {
   ~HodOnline() override;
 
   /** Starts the engine and installs the provider. Logs and stays offline on failure. */
-  void Start(const std::filesystem::path& user_root);
+  void Start(const std::filesystem::path& user_root, const std::string& profile_name = {});
   void Stop();
 
   // INetProvider
