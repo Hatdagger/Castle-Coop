@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 public final class LobbyHttp {
     private LobbyHttp() {}
 
-    /** Returns {status, body, error}. status is "0" when the request failed before a response. */
+    /** Returns {status, body, error}. The body is ISO-8859-1 (one char per byte) so binary data survives. status is "0" when the request failed before a response. */
     public static String[] request(String method, String url, String[] headers, byte[] body, int timeoutMs) {
         HttpURLConnection c = null;
         try {
@@ -38,7 +38,7 @@ public final class LobbyHttp {
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
             }
-            return new String[] {Integer.toString(status), new String(out.toByteArray(), StandardCharsets.UTF_8), ""};
+            return new String[] {Integer.toString(status), new String(out.toByteArray(), StandardCharsets.ISO_8859_1), ""};
         } catch (Exception e) {
             return new String[] {"0", "", e.toString()};
         } finally {

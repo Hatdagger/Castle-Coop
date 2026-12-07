@@ -31,6 +31,18 @@ std::string FromJava(JNIEnv* env, jstring s) {
   return r;
 }
 
+// The Java side returns the body as ISO-8859-1, one char per byte, so binary bodies (QoS data)
+// come through unchanged.
+std::string BytesFromJava(JNIEnv* env, jstring s) {
+  if (!s) return {};
+  jsize n = env->GetStringLength(s);
+  std::u16string chars(size_t(n), u'\0');
+  env->GetStringRegion(s, 0, n, reinterpret_cast<jchar*>(chars.data()));
+  std::string r(size_t(n), '\0');
+  for (jsize i = 0; i < n; ++i) r[size_t(i)] = char(chars[size_t(i)] & 0xFF);
+  return r;
+}
+
 class AndroidClient final : public HttpClient {
  public:
   HttpResponse Request(const std::string& method, const std::string& url,
@@ -63,7 +75,7 @@ class AndroidClient final : public HttpClient {
       r.error = "LobbyHttp threw";
     } else if (result && env->GetArrayLength(result) == 3) {
       r.status = std::atoi(FromJava(env, static_cast<jstring>(env->GetObjectArrayElement(result, 0))).c_str());
-      r.body = FromJava(env, static_cast<jstring>(env->GetObjectArrayElement(result, 1)));
+      r.body = BytesFromJava(env, static_cast<jstring>(env->GetObjectArrayElement(result, 1)));
       r.error = FromJava(env, static_cast<jstring>(env->GetObjectArrayElement(result, 2)));
     }
     env->PopLocalFrame(nullptr);

@@ -77,13 +77,13 @@ See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and 
 
 ## Online co-op (in progress)
 
-Online play goes through a small Cloudflare lobby and direct UDP between players, with a TURN relay when routers block it. It is off by default and has not been tried with the game yet. See [docs/ONLINE.md](docs/ONLINE.md) for the design, settings and tests, and [online/lobby](online/lobby) for the lobby.
+Online play uses Xenia Netplay's server, like the Xenia Canary netplay builds, and sends game traffic straight between players. The host needs UDP port 1000 forwarded on their router. It is off by default. See [docs/ONLINE.md](docs/ONLINE.md) for the design, settings and tests.
 
 ```
-hod ... --online.enabled=true --online.lobby=https://<your lobby>.workers.dev --online.gamertag=Alucard
+hod ... --online.enabled=true --online.lobby=xenia --online.gamertag=Alucard
 ```
 
-For players on the same network, `--online.lobby=lan` finds games by broadcast and needs no server or internet.
+For players on the same network, `--online.lobby=lan` finds games by broadcast and needs no server or internet. Both modes have been played with two copies of the game (Chapter 1 co-op).
 
 ## Disclaimer
 

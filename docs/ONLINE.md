@@ -1,9 +1,54 @@
 # Online co-op
 
 Harmony of Despair plays online through Xbox Live sessions and UDP between consoles. Castle Coop
-keeps the game's own netcode and replaces what Xbox Live did: finding players, telling the game
-where they are, and getting UDP through home routers. Nothing here needs a server that runs all
-the time apart from one Cloudflare Worker.
+keeps the game's own netcode and replaces what Xbox Live did: finding players and telling the
+game where they are. There are three ways to play, picked with `online.lobby`:
+
+| `online.lobby` | Server | Game traffic |
+|---|---|---|
+| `xenia` (or `xenia:<url>`) | Xenia Netplay's server (Xenia-WebServices) | Straight to the other player's public IP, port 1000, like the Xenia netplay fork. Hosts need UDP 1000 forwarded. |
+| `lan` | None | Local network only, found by broadcast |
+| a Castle Coop lobby URL | Our own Cloudflare Worker (optional, not deployed) | Direct, hole punched, or through a TURN relay |
+
+Xenia Netplay and LAN are the supported paths. The Cloudflare lobby stays in the code as an
+option for anyone who wants to run one, but nothing depends on it.
+
+## Xenia Netplay
+
+`online.lobby = xenia` talks to the server the Xenia Canary netplay builds use
+(<https://xenia-netplay-2a0298c0e3f4.herokuapp.com/>, run by the Xenia netplay developers).
+`xenia:<url>` picks another server, such as a self-hosted
+[Xenia-WebServices](https://github.com/AdrianCassar/Xenia-WebServices) (`xenia:192.168.0.10:36000`).
+`src/online/net/xenia.cpp` is the client; `src/online/hod_online.cpp` maps the game's calls onto
+it the same way the fork's `XLiveAPI` does, so our sessions and the fork's share one list:
+
+- Start: `GET /whoami` gives the public IP. `POST /players` registers the XUID, gamertag, a
+  locally administered MAC made from the machine id, and that IP.
+- The game's XNADDR is the public IP, port 36000 and the MAC, as in the fork.
+  `XNetXnAddrToInAddr` returns loopback for our own MAC and the public IP for anyone else;
+  `XNetInAddrToXnAddr` asks `POST /players/find`. Connect status is always "connected".
+- Sockets are not redirected: the game sends raw UDP to the peer's public IP and port 1000.
+  On Windows the game binds port 1000. Linux and Android do not let normal programs bind ports
+  below 1024, so there it binds 41000 (or `online.udp_port`) and the host's router has to
+  forward external UDP 1000 to that port.
+- Sessions: create, join, leave, modify, delete, details and search go to
+  `/title/58410A7A/sessions/...`. QoS data is posted and read as raw bytes.
+- Properties: the server lists a session in searches only when it has the game type and game
+  mode contexts and at least one property, and only for searches whose game type and mode match.
+  The host posts the game's contexts and numeric properties in Xenia's wire form (property id
+  little-endian, `X_USER_DATA` with a big-endian value) and adds game type, game mode and the
+  gamer PUID when the game has not set them. Searches send the game's search contexts and
+  properties as filters, as Xenia does.
+- No UPnP yet, no relay and no hole punching: a host behind a router without a forwarded port
+  cannot be joined from outside, the same as with the fork.
+
+Tested (Dec 7 2026, Linux): two copies of the game in separate network namespaces (own IPs,
+10.77.0.2 and 10.77.0.3) against `online/test/xenia_standin.mjs`, a stand-in that mirrors the
+server's endpoints and search rules. The host's Create a Team posted the session and its
+properties; the guest's Quick Match found it through the server's filters, joined, and both
+went through Finalize Team, Ready and Start the Game into Chapter 1, with the guest's movement
+showing on the host. The real public server and play with the actual Xenia fork have not been
+tried: the cloud test machine cannot reach the Heroku server.
 
 ## Pieces
 
@@ -85,12 +130,13 @@ Deploying needs a Cloudflare account; see `online/lobby/README.md`. Nothing is d
 | Setting | Default | Meaning |
 |---|---|---|
 | `online.enabled` | `false` | Go online at start |
-| `online.lobby` | `""` | Lobby URL, or `lan` to play on the local network with no server |
+| `online.lobby` | `""` | `xenia`, `xenia:<url>`, `lan`, or a Castle Coop lobby URL (see above) |
 | `online.gamertag` | `Player` | Name other players see, 15 characters at most |
-| `online.udp_port` | `0` | Port of the engine's UDP socket, 0 picks one |
+| `online.udp_port` | `0` | Port of the engine's UDP socket, 0 picks one. Xenia Netplay: the local port the game's port 1000 is bound on (0 means 1000 on Windows, 41000 elsewhere) |
 | `online.relay_only` | `false` | Send everything through the relay (testing) |
 
 Examples:
+`hod --online.enabled=true --online.lobby=xenia --online.gamertag=Alucard` (Xenia Netplay)
 `hod --online.enabled=true --online.lobby=https://castle-coop-lobby.example.workers.dev --online.gamertag=Alucard`
 `hod --online.enabled=true --online.lobby=lan --online.gamertag=Alucard` (LAN only)
 
@@ -103,6 +149,10 @@ Examples:
 - `online/test/two_peers.sh`: two engine processes, a local lobby and a local coturn. One run uses
   LAN discovery with no lobby, one connects directly, one goes through TURN only. Each sends 50 pings to the other's virtual
   address and expects 50 replies from it.
+- `node online/test/xenia_standin.mjs [port] [host]`: a stand-in for the Xenia Netplay server
+  (in memory, same paths, status codes and search rules) for testing `online.lobby=xenia:<url>`
+  with two copies of the game. Give each copy its own IP (for example a network namespace each),
+  because the server tells players apart by public IP.
 - `hod_online_test` (built with the game; `LOBBY_URL` is a lobby, or `lan`): two providers in one process go through
   context, create, join, QoS, search, join from the result, a datagram between virtual addresses,
   details and teardown, with guest memory faked.
@@ -117,8 +167,9 @@ Examples:
   polls `Internal` itself and took 996 as "finished", so the host never read the join request.
   After that, Finalize Team, Ready on both and Start the Game load Chapter 1 on both copies in
   co-op: the stage timers match, enemies stand in the same places, and when the guest walks right
-  the host sees the guest's character move to the same spot. Only the LAN path has been run with
-  the game; the lobby path uses the same SDK fixes.
+  the host sees the guest's character move to the same spot. The same was done in Xenia Netplay mode
+  against a stand-in server (see above). The Cloudflare lobby path uses the same SDK fixes but
+  has not been run with the game.
 - Host migration (`XSessionMigrateHost`) returns an error, so the session ends when the host quits.
 - XSession calls block the calling game thread for one lobby request (normally under 100 ms).
 - Invites, friends, presence, leaderboards and voice are not handled.

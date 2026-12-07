@@ -26,6 +26,7 @@ add_library(castle_net STATIC
   net/stun.cpp
   net/lobby.cpp
   net/lan.cpp
+  net/xenia.cpp
   net/engine.cpp)
 target_include_directories(castle_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CASTLE_NLOHMANN_INCLUDE}")
 set_target_properties(castle_net PROPERTIES POSITION_INDEPENDENT_CODE ON)

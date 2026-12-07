@@ -1,10 +1,16 @@
 // Castle Coop online play for Harmony of Despair: the ReXGlue net provider.
 //
-// It gives the game a Live identity, maps XNet addresses to the virtual addresses of the
-// castle_net engine, and answers the XSession messages (create, join, search, details...) with
-// the Cloudflare lobby. See docs/ONLINE.md.
+// It gives the game a Live identity and answers the XSession messages (create, join, search,
+// details...). Two backends:
+//  - castle_net (online.lobby = a lobby URL, or lan): XNet addresses are virtual 10.x addresses
+//    of the castle_net engine, which carries game packets (direct, hole punched or relayed).
+//  - Xenia Netplay (online.lobby = xenia or xenia:<url>): sessions go to a Xenia-WebServices
+//    server and the game sends its packets straight to the other player's public IP, exactly
+//    as the Xenia Canary netplay fork does, so the two can play together.
+// See docs/ONLINE.md.
 #pragma once
 
+#include <array>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -17,6 +23,7 @@
 #include <rex/xam/net_provider.h>
 
 #include "net/engine.h"
+#include "net/xenia.h"
 
 namespace castle {
 
@@ -25,11 +32,16 @@ class OnlineSettings : public rex::SettingOwner {
   OnlineSettings() : SettingOwner("online") {}
 
   REX_SETTING(bool, enabled, false, "Play online (through the lobby) or on the local network", rex::kInitOnly);
-  REX_SETTING(std::string, lobby, "", "Lobby URL (for example https://castle-coop-lobby.example.workers.dev), or lan to play on the local network with no server",
+  REX_SETTING(std::string, lobby, "",
+              "xenia (Xenia Netplay's public server), xenia:<url> (another Xenia-WebServices server), "
+              "lan (local network, no server), or a Castle Coop lobby URL",
               rex::kInitOnly);
   REX_SETTING(std::string, gamertag, "Player", "Name other players see (15 characters at most)",
               rex::kInitOnly);
-  REX_SETTING(u32, udp_port, 0, "UDP port for game traffic, 0 picks one", rex::kInitOnly);
+  REX_SETTING(u32, udp_port, 0,
+              "UDP port for game traffic, 0 picks one (Xenia Netplay: the local port for the game's "
+              "port 1000, 0 means 1000 on Windows and 41000 elsewhere)",
+              rex::kInitOnly);
   REX_SETTING(bool, relay_only, false, "Send everything through the relay (for testing)",
               rex::kInitOnly);
 };
@@ -82,9 +94,18 @@ class HodOnline final : public rex::xam::INetProvider {
     rex::u32 state = 0;  // XSESSION_STATE
     std::vector<rex::u8> info;  // XSESSION_INFO, 0x3C bytes.
     rex::u32 host_vip = 0;
+    std::string props_sent;  // Xenia mode: the property list last sent to the server
   };
 
   rex::xam::NetXnAddr XnAddrFor(rex::u32 vip) const;
+  bool StartXenia();
+  /** Our XNADDR in Xenia Netplay mode: public IP, port 36000 and our MAC, like the fork. */
+  rex::xam::NetXnAddr XeniaXnAddr(rex::u32 ip, const std::array<rex::u8, 6>& mac) const;
+  /** The XNADDR of a session from the Xenia server (hostAddress, macAddress, port). */
+  rex::xam::NetXnAddr XeniaSessionXnAddr(const net::json& session) const;
+  void XeniaPostProperties(rex::u64 session_id);
+  /** Search results from the Xenia server, converted to the castle lobby's shape. */
+  net::json XeniaSessions(const net::json& list);
   std::optional<rex::u32> HandleXgi(rex::u32 message, rex::u32 buf);
   rex::u32 SessionCreate(rex::u32 buf);
   rex::u32 SessionDelete(rex::u32 buf);
@@ -105,6 +126,13 @@ class HodOnline final : public rex::xam::INetProvider {
 
   const OnlineSettings& settings_;
   std::unique_ptr<net::Engine> engine_;
+  // Xenia Netplay mode.
+  std::unique_ptr<net::XeniaApi> xenia_;
+  bool xenia_online_ = false;
+  rex::u32 public_ip_ = 0;
+  std::array<rex::u8, 6> mac_{};
+  rex::u16 xenia_bind_port_ = 1000;
+  std::map<rex::u32, rex::xam::NetXnAddr> xn_cache_;  // players/find results by IP
   rex::u64 machine_id_ = 0;
   rex::u64 xuid_ = 0;
   std::string gamertag_;
@@ -112,8 +140,8 @@ class HodOnline final : public rex::xam::INetProvider {
   std::mutex mutex_;
   std::map<rex::u32, LocalSession> sessions_;  // By session object address.
   std::map<rex::u32, Property> properties_;    // Contexts and properties of user 0.
-  std::map<rex::u32, rex::u32> connect_status_;
-  std::set<rex::u32> traced_recv_;  // addresses whose first datagram was logged  // last XNetGetConnectStatus per address, for the log
+  std::map<rex::u32, rex::u32> connect_status_;  // last XNetGetConnectStatus per address, for the log
+  std::set<rex::u32> traced_recv_;  // addresses whose first datagram was logged
 };
 
 }  // namespace castle

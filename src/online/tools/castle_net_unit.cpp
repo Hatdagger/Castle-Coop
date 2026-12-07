@@ -7,6 +7,7 @@
 
 #include "../net/lobby.h"
 #include "../net/stun.h"
+#include "../net/xenia.h"
 
 using namespace castle::net;
 
@@ -116,6 +117,31 @@ int main() {
     CHECK(lr.ok() && lr.body.value("openPublicSlotsCount", -1) == 1);
     CHECK(a.Call("DELETE", "/sessions/8000000000000abc").ok());
     CHECK(b.Call("POST", "/sessions/8000000000000abc/modify", &create).status != 200);
+  }
+
+  // Xenia Netplay property wire form: id LE, type byte, padding, big-endian value at byte 12.
+  {
+    XeniaProperty game_type{0x0000800A, true, 1};
+    CHECK(XeniaPropertyToBase64(game_type) == "CoAAAAAAAAAAAAAAAAAAAQAAAAA=");
+    auto back = XeniaPropertyFromBase64("CoAAAAAAAAAAAAAAAAAAAQAAAAA=");
+    CHECK(back && back->id == 0x800A && back->context && back->value == 1);
+    XeniaProperty puid{0x20008107, false, 0x0009000012345678ull};  // INT64
+    auto p2 = XeniaPropertyFromBase64(XeniaPropertyToBase64(puid));
+    CHECK(p2 && p2->id == puid.id && !p2->context && p2->value == puid.value);
+    XeniaProperty i32{0x10000005, false, 0xFFFFFFFE};
+    auto p3 = XeniaPropertyFromBase64(XeniaPropertyToBase64(i32));
+    CHECK(p3 && p3->value == 0xFFFFFFFE);
+    uint8_t raw[] = {0, 1, 2, 0xFF, 0xFE};
+    auto dec = Base64Decode(Base64Encode(raw, sizeof(raw)));
+    CHECK(dec.size() == 5 && std::memcmp(dec.data(), raw, 5) == 0);
+    CHECK(MacToString({0x02, 0xCC, 0x12, 0x34, 0xAB, 0xCD}) == "02CC1234ABCD");
+    CHECK(ParseMac("02cc1234abcd").value_or(std::array<uint8_t, 6>{})[5] == 0xCD);
+    CHECK(XeniaApi::IsXeniaLobby("xenia") && XeniaApi::IsXeniaLobby("xenia:1.2.3.4:36000") &&
+          !XeniaApi::IsXeniaLobby("lan"));
+    XeniaApi api("xenia:192.168.0.1:36000", 0x58410A7A);
+    CHECK(api.base() == "http://192.168.0.1:36000/");
+    CHECK(api.Title("/sessions") == "title/58410A7A/sessions");
+    CHECK(XeniaApi("xenia", 1).base() == kXeniaPublicServer);
   }
 
   std::printf(failures ? "%d failures\n" : "all unit checks passed\n", failures);

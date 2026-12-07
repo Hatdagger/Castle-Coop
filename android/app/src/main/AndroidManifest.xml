@@ -16,6 +16,7 @@
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:isGame="true"
         android:appCategory="game"

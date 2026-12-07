@@ -34,6 +34,8 @@ constexpr u32 kSessionFlagHost = 0x01;
 constexpr u32 kSessionLiveFlags = 0x02 | 0x04 | 0x08 | 0x10;  // presence, stats, matchmaking, arbitration
 constexpr u32 kXnAddrStatus = 0x04 | 0x20 | 0x40 | 0x80;     // static, gateway, DNS, online
 constexpr u16 kGamePort = 1000;
+constexpr u16 kXeniaPlayerPort = 36000;  // XLiveAPI::GetPlayerPort in the Xenia netplay fork
+constexpr u32 kTitleId = 0x58410A7A;
 constexpr const char* kBuild = "hod-net1";
 
 u8* G(u32 addr) { return rex::xam::GuestToHost(addr); }
@@ -99,6 +101,18 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
   xuid_ = 0x0009000000000000ull | (machine_id_ & 0x0000FFFFFFFFFFFFull);
   gamertag_ = settings_.gamertag.Get().substr(0, 15);
 
+  // online.lobby = xenia: Xenia Netplay's server, game packets go straight to public IPs.
+  if (net::XeniaApi::IsXeniaLobby(settings_.lobby.Get())) {
+#if defined(__ANDROID__)
+    if (!net::AndroidHttpInit(SDL_GetAndroidJNIEnv())) {
+      REXLOG_ERROR("online: the Java HTTP helper is missing from the APK, staying offline");
+      return;
+    }
+#endif
+    if (StartXenia()) rex::xam::SetNetProvider(this);
+    return;
+  }
+
   // online.lobby = lan: find games on the local network by broadcast, with no server.
   const bool lan = settings_.lobby.Get() == "lan" || settings_.lobby.Get().rfind("lan:", 0) == 0;
 #if defined(__ANDROID__)
@@ -110,7 +124,7 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
 #endif
   net::EngineConfig cfg;
   cfg.lobby_url = settings_.lobby.Get();
-  cfg.title_id = 0x58410A7A;
+  cfg.title_id = kTitleId;
   cfg.build = kBuild;
   cfg.gamertag = gamertag_;
   cfg.xuid = xuid_;
@@ -131,8 +145,67 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
   rex::xam::SetNetProvider(this);
 }
 
+bool HodOnline::StartXenia() {
+  xenia_ = std::make_unique<net::XeniaApi>(settings_.lobby.Get(), kTitleId);
+  auto who = xenia_->Get("whoami", 8000);
+  auto who_json = who.Json();
+  std::string address = who_json.is_object() ? who_json.value("address", "") : "";
+  auto ip = address.empty() ? std::nullopt : net::ResolveIPv4(address);
+  if (!who.ok() || !ip) {
+    REXLOG_ERROR("online: Xenia Netplay server {} did not answer: {} {}", xenia_->base(), who.status,
+                 who.error);
+    xenia_.reset();
+    return false;
+  }
+  public_ip_ = *ip;
+  // A locally administered MAC from the machine id. The server and other players tell machines
+  // apart by it, and XNetXnAddrToInAddr spots our own address with it.
+  mac_ = {0x02, 0xCC, u8(machine_id_ >> 24), u8(machine_id_ >> 16), u8(machine_id_ >> 8),
+          u8(machine_id_)};
+  net::json player = {{"xuid", net::Hex64Upper(xuid_)},
+                      {"gamertag", gamertag_},
+                      {"machineId", net::Hex64Upper(0xFA00000000000000ull | (machine_id_ & 0xFFFFFFFFFFFFull))},
+                      {"hostAddress", net::IpToString(public_ip_)},
+                      {"macAddress", net::MacToString(mac_)},
+                      {"settings", net::json::object()}};
+  auto reg = xenia_->Post("players", player);
+  if (!reg.ok()) {
+    REXLOG_ERROR("online: registering with the Xenia Netplay server failed: {} {} {}", reg.status,
+                 reg.error, reg.body.substr(0, 200));
+    xenia_.reset();
+    return false;
+  }
+  u32 port = settings_.udp_port.Get();
+#if defined(_WIN32)
+  xenia_bind_port_ = port ? u16(port) : kGamePort;
+#else
+  // Ports below 1024 need root on Linux and are closed to apps on Android.
+  xenia_bind_port_ = port ? u16(port) : 41000;
+#endif
+  xenia_online_ = true;
+  REXLOG_INFO("online: signed in to Xenia Netplay ({}) as {} ({}), public address {}", xenia_->base(),
+              gamertag_, net::Hex64Upper(xuid_), net::IpToString(public_ip_));
+  if (xenia_bind_port_ != kGamePort) {
+    REXLOG_INFO("online: the game's UDP port {} is bound on local port {}; forward UDP {} on your "
+                "router to it so other players can reach you",
+                kGamePort, xenia_bind_port_, kGamePort);
+  } else {
+    REXLOG_INFO("online: forward UDP port {} on your router to this machine so other players can reach you",
+                kGamePort);
+  }
+  return true;
+}
+
 void HodOnline::Stop() {
   if (rex::xam::GetNetProvider() == this) rex::xam::SetNetProvider(nullptr);
+  if (xenia_online_) {
+    std::lock_guard lock(mutex_);
+    for (auto& [obj, s] : sessions_) {
+      if (s.online && s.host) xenia_->Request("DELETE", xenia_->Title("/sessions/" + net::Hex64(s.id)), {}, nullptr, 2000);
+    }
+    sessions_.clear();
+    xenia_online_ = false;
+  }
   if (engine_) {
     std::lock_guard lock(mutex_);
     for (auto& [obj, s] : sessions_) {
@@ -146,7 +219,7 @@ void HodOnline::Stop() {
 
 // ---- identity -----------------------------------------------------------------------------
 
-bool HodOnline::IsOnline() { return engine_ && engine_->running(); }
+bool HodOnline::IsOnline() { return xenia_online_ || (engine_ && engine_->running()); }
 std::optional<u64> HodOnline::OnlineXuid() { return IsOnline() ? std::optional(xuid_) : std::nullopt; }
 std::optional<std::string> HodOnline::Gamertag() {
   return IsOnline() ? std::optional(gamertag_) : std::nullopt;
@@ -155,19 +228,36 @@ std::optional<std::string> HodOnline::Gamertag() {
 // ---- sockets ------------------------------------------------------------------------------
 
 void HodOnline::PrepareBind(u32, u32& ip, u16& port) {
+  if (xenia_online_) {
+    if (port == kGamePort) port = xenia_bind_port_;
+    return;
+  }
   if (IsOnline()) engine_->PrepareBind(ip, port);
 }
 void HodOnline::OnBound(u32 socket, u16 requested, u16 actual) {
+  if (xenia_online_) {
+    REXLOG_INFO("online: game socket port {} bound on UDP {}", requested, actual);
+    return;
+  }
   if (IsOnline()) engine_->OnBound(socket, requested, actual);
 }
 void HodOnline::OnClosed(u32 socket) {
+  if (xenia_online_) return;
   if (IsOnline()) engine_->OnClosed(socket);
 }
 void HodOnline::TranslateSend(u32& ip, u16& port) {
+  if (xenia_online_) return;  // Straight to the peer's public address, as Xenia does.
   if (IsOnline()) engine_->TranslateSend(ip, port);
 }
 void HodOnline::TranslateRecv(u32& ip, u16& port) {
   if (!IsOnline()) return;
+  if (xenia_online_) {
+    std::lock_guard lock(mutex_);
+    if (ip != net::kLoopback && traced_recv_.insert(ip).second) {
+      REXLOG_INFO("online: the game read a datagram from {}:{}", net::IpToString(ip), port);
+    }
+    return;
+  }
   u32 raw_ip = ip;
   u16 raw_port = port;
   engine_->TranslateRecv(ip, port);
@@ -207,14 +297,40 @@ void HodOnline::WriteXnAddr(u8* out, const rex::xam::NetXnAddr& a) {
   std::memcpy(out + 16, a.online, 20);
 }
 
+rex::xam::NetXnAddr HodOnline::XeniaXnAddr(u32 ip, const std::array<u8, 6>& mac) const {
+  rex::xam::NetXnAddr a;
+  a.ina = ip;
+  a.ina_online = ip;
+  a.port_online = kXeniaPlayerPort;
+  std::memcpy(a.enet, mac.data(), 6);
+  a.online[16] = 1;  // SGADDR platform type: Xbox 360 (some titles check it)
+  return a;
+}
+
+rex::xam::NetXnAddr HodOnline::XeniaSessionXnAddr(const net::json& js) const {
+  u32 ip = net::ResolveIPv4(js.value("hostAddress", "")).value_or(0);
+  auto mac = net::ParseMac(js.value("macAddress", "")).value_or(std::array<u8, 6>{});
+  auto a = XeniaXnAddr(ip, mac);
+  a.port_online = u16(js.value("port", u32(kXeniaPlayerPort)));
+  return a;
+}
+
 std::optional<u32> HodOnline::GetTitleXnAddr(rex::xam::NetXnAddr& addr) {
   if (!IsOnline()) return std::nullopt;
-  addr = XnAddrFor(engine_->vip());
+  addr = xenia_online_ ? XeniaXnAddr(public_ip_, mac_) : XnAddrFor(engine_->vip());
   return kXnAddrStatus;
 }
 
 std::optional<u32> HodOnline::XnAddrToInAddr(const rex::xam::NetXnAddr& addr) {
   if (!IsOnline()) return std::nullopt;
+  if (xenia_online_) {
+    // Like the fork: our own MAC means loopback, anyone else is reached at their public IP.
+    u32 ip = std::memcmp(addr.enet, mac_.data(), 6) == 0 ? net::kLoopback
+                                                          : (addr.ina_online ? addr.ina_online : addr.ina);
+    REXLOG_INFO("online: XNetXnAddrToInAddr(online {}) -> {}", net::IpToString(addr.ina_online),
+                net::IpToString(ip));
+    return ip;
+  }
   u32 ip = net::Engine::IsVirtual(addr.ina_online) ? addr.ina_online : addr.ina;
   REXLOG_INFO("online: XNetXnAddrToInAddr(ina {}, online {}) -> {}", net::IpToString(addr.ina),
               net::IpToString(addr.ina_online), net::IpToString(ip));
@@ -224,6 +340,31 @@ std::optional<u32> HodOnline::XnAddrToInAddr(const rex::xam::NetXnAddr& addr) {
 }
 
 bool HodOnline::InAddrToXnAddr(u32 in_addr, rex::xam::NetXnAddr& addr) {
+  if (xenia_online_) {
+    if (in_addr == net::kLoopback || in_addr == public_ip_) {
+      addr = XeniaXnAddr(public_ip_, mac_);
+      return true;
+    }
+    {
+      std::lock_guard lock(mutex_);
+      auto it = xn_cache_.find(in_addr);
+      if (it != xn_cache_.end()) {
+        addr = it->second;
+        return true;
+      }
+    }
+    // The server knows which player registered from that address, and their MAC.
+    auto r = xenia_->Post("players/find", {{"hostAddress", net::IpToString(in_addr)}});
+    auto js = r.Json();
+    addr = XeniaXnAddr(in_addr, {});
+    if (r.ok() && js.is_object()) {
+      if (auto mac = net::ParseMac(js.value("macAddress", ""))) std::memcpy(addr.enet, mac->data(), 6);
+      std::lock_guard lock(mutex_);
+      xn_cache_[in_addr] = addr;
+    }
+    REXLOG_INFO("online: XNetInAddrToXnAddr({}) -> player lookup {}", net::IpToString(in_addr), r.status);
+    return true;
+  }
   if (!IsOnline() || !net::Engine::IsVirtual(in_addr)) return false;
   REXLOG_INFO("online: XNetInAddrToXnAddr({})", net::IpToString(in_addr));
   addr = XnAddrFor(in_addr);
@@ -231,12 +372,14 @@ bool HodOnline::InAddrToXnAddr(u32 in_addr, rex::xam::NetXnAddr& addr) {
 }
 
 bool HodOnline::Connect(u32 in_addr) {
+  if (xenia_online_) return true;  // Nothing to set up: packets go straight to the address.
   if (!IsOnline() || !net::Engine::IsVirtual(in_addr)) return false;
   engine_->Connect(in_addr);
   return true;
 }
 
 std::optional<u32> HodOnline::GetConnectStatus(u32 in_addr) {
+  if (xenia_online_) return 2u;  // XNET_CONNECT_STATUS_CONNECTED
   if (!IsOnline() || !net::Engine::IsVirtual(in_addr)) return std::nullopt;
   u32 status = u32(engine_->ConnectStatus(in_addr));
   std::lock_guard lock(mutex_);
@@ -251,18 +394,13 @@ std::optional<u32> HodOnline::GetConnectStatus(u32 in_addr) {
 std::optional<u32> HodOnline::QosListen(u64 kid, const std::vector<u8>& data, u32 flags) {
   if (!IsOnline()) return std::nullopt;
   constexpr u32 kSetData = 0x02;
-  if (flags & kSetData) {
-    static const char* b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string enc;
-    for (size_t i = 0; i < data.size(); i += 3) {
-      u32 v = u32(data[i]) << 16 | (i + 1 < data.size() ? u32(data[i + 1]) << 8 : 0) |
-              (i + 2 < data.size() ? data[i + 2] : 0);
-      enc += b64[(v >> 18) & 63];
-      enc += b64[(v >> 12) & 63];
-      enc += i + 1 < data.size() ? b64[(v >> 6) & 63] : '=';
-      enc += i + 2 < data.size() ? b64[v & 63] : '=';
-    }
-    net::json body = {{"data", enc}};
+  if ((flags & kSetData) && xenia_online_) {
+    // Xenia's server takes the raw bytes.
+    auto r = xenia_->Request("POST", xenia_->Title("/sessions/" + net::Hex64(kid) + "/qos"),
+                             std::string(data.begin(), data.end()), "application/octet-stream");
+    if (!r.ok()) REXLOG_WARN("online: QoS data upload failed: {} {}", r.status, r.error);
+  } else if (flags & kSetData) {
+    net::json body = {{"data", net::Base64Encode(data.data(), data.size())}};
     auto r = engine_->lobby().Call("POST", "/sessions/" + net::Hex64(kid) + "/qos", &body);
     if (!r.ok()) REXLOG_WARN("online: QoS data upload failed: {}", r.error);
   }
@@ -272,31 +410,20 @@ std::optional<u32> HodOnline::QosListen(u64 kid, const std::vector<u8>& data, u3
 std::optional<rex::xam::INetProvider::QosResult> HodOnline::QosLookup(
     u64 kid, const rex::xam::NetXnAddr& host) {
   if (!IsOnline()) return std::nullopt;
+  if (xenia_online_) {
+    auto r = xenia_->Get(xenia_->Title("/sessions/" + net::Hex64(kid) + "/qos"));
+    REXLOG_INFO("online: XNetQosLookup({}) -> {} ({} bytes)", net::IpToString(host.ina_online), r.status,
+                r.body.size());
+    if (!r.ok()) return std::nullopt;
+    QosResult result;
+    result.data.assign(r.body.begin(), r.body.end());
+    return result;
+  }
   auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(kid) + "/qos");
   REXLOG_INFO("online: XNetQosLookup({}) -> {}", net::IpToString(host.ina), r.status);
   if (!r.ok()) return std::nullopt;
   QosResult result;
-  std::string enc = r.body.value("data", "");
-  auto val = [](char c) -> int {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-  };
-  u32 bits = 0;
-  int n = 0;
-  for (char c : enc) {
-    int v = val(c);
-    if (v < 0) continue;
-    bits = (bits << 6) | u32(v);
-    n += 6;
-    if (n >= 8) {
-      n -= 8;
-      result.data.push_back(u8(bits >> n));
-    }
-  }
+  result.data = net::Base64Decode(r.body.value("data", ""));
   for (auto& p : engine_->Peers()) {
     if ((0x0A000000u | p.vip) == host.ina && p.rtt_ms >= 0) result.rtt_ms = u32(p.rtt_ms);
   }
@@ -363,9 +490,12 @@ std::optional<u32> HodOnline::HandleXgi(u32 message, u32 buf) {
 
 void HodOnline::CaptureContext(u32 buf) {
   if (Rd32(buf) != 0) return;  // user index
-  std::lock_guard lock(mutex_);
   u32 id = Rd32(buf + 16);
-  properties_[id] = {id, true, Rd32(buf + 20)};
+  {
+    std::lock_guard lock(mutex_);
+    properties_[id] = {id, true, Rd32(buf + 20)};
+  }
+  if (xenia_online_) XeniaPostProperties(0);
 }
 
 void HodOnline::CaptureProperty(u32 buf) {
@@ -373,8 +503,69 @@ void HodOnline::CaptureProperty(u32 buf) {
   u32 id = Rd32(buf + 16), size = Rd32(buf + 20), ptr = Rd32(buf + 24);
   u8 type = PropertyType(id);
   if (!ptr || (size != 4 && size != 8) || type == 4 || type == 6) return;  // numbers only
-  std::lock_guard lock(mutex_);
-  properties_[id] = {id, false, size == 8 ? Rd64(ptr) : Rd32(ptr)};
+  {
+    std::lock_guard lock(mutex_);
+    properties_[id] = {id, false, size == 8 ? Rd64(ptr) : Rd32(ptr)};
+  }
+  if (xenia_online_) XeniaPostProperties(0);
+}
+
+namespace {
+constexpr u32 kContextGameType = 0x0000800A;
+constexpr u32 kContextGameMode = 0x0000800B;
+constexpr u32 kPropertyGamerPuid = 0x20008107;
+}  // namespace
+
+void HodOnline::XeniaPostProperties(u64 only_session) {
+  // Xenia's server lists a session in searches only when it has the game type and game mode
+  // contexts and at least one property, and only shows it to searches whose filters match
+  // them. Fill in what the game did not set, as zeros (and the gamer PUID, as Xenia does).
+  std::vector<std::pair<u64, std::string>> to_send;
+  net::json list = net::json::array();
+  {
+    std::lock_guard lock(mutex_);
+    auto all = properties_;
+    all.try_emplace(kContextGameType, Property{kContextGameType, true, 0});
+    all.try_emplace(kContextGameMode, Property{kContextGameMode, true, 0});
+    all.try_emplace(kPropertyGamerPuid, Property{kPropertyGamerPuid, false, xuid_});
+    for (auto& [id, p] : all) list.push_back(net::XeniaPropertyToBase64({p.id, p.context, p.value}));
+    std::string dump = list.dump();
+    for (auto& [obj, sess] : sessions_) {
+      if (!sess.online || !sess.host || (only_session && sess.id != only_session)) continue;
+      if (sess.props_sent == dump) continue;
+      sess.props_sent = dump;
+      to_send.emplace_back(sess.id, dump);
+    }
+  }
+  for (auto& [id, body] : to_send) {
+    auto r = xenia_->Request("POST", xenia_->Title("/sessions/" + net::Hex64(id) + "/properties"),
+                             "{\"properties\":" + body + "}");
+    if (!r.ok()) REXLOG_WARN("online: sending session properties failed: {} {}", r.status, r.error);
+  }
+}
+
+net::json HodOnline::XeniaSessions(const net::json& list) {
+  net::json out = net::json::array();
+  if (!list.is_array()) return out;
+  for (auto& js : list) {
+    if (!js.is_object()) continue;
+    net::json s = js;
+    // Search results carry no contexts or properties; the session's own list has them.
+    net::json props = net::json::array();
+    auto r = xenia_->Get(xenia_->Title("/sessions/" + js.value("id", "") + "/properties"));
+    auto pj = r.Json();
+    if (r.ok() && pj.is_object() && pj["properties"].is_array()) {
+      for (auto& b : pj["properties"]) {
+        if (!b.is_string()) continue;
+        if (auto p = net::XeniaPropertyFromBase64(b.get<std::string>())) {
+          props.push_back({{"id", p->id}, {"context", p->context}, {"value", net::Hex64(p->value)}});
+        }
+      }
+    }
+    s["properties"] = props;
+    out.push_back(s);
+  }
+  return out;
 }
 
 net::json HodOnline::PropertiesJson() {
@@ -386,6 +577,7 @@ net::json HodOnline::PropertiesJson() {
 }
 
 void HodOnline::UpdateInSession() {
+  if (!engine_) return;
   bool any = false;
   for (auto& [obj, s] : sessions_) any |= s.online;
   engine_->SetInSession(any);
@@ -394,7 +586,7 @@ void HodOnline::UpdateInSession() {
 u32 HodOnline::SessionCreate(u32 buf) {
   u32 obj = Rd32(buf), flags = Rd32(buf + 4), pub = Rd32(buf + 8), priv = Rd32(buf + 12);
   u32 info_ptr = Rd32(buf + 20), nonce_ptr = Rd32(buf + 24);
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
   LocalSession s;
   s.flags = flags;
   s.public_slots = pub;
@@ -405,11 +597,34 @@ u32 HodOnline::SessionCreate(u32 buf) {
   if (s.host) {
     s.id = (0x80ull << 56) | (Random64() & 0x00FFFFFFFFFFFFFFull);
     s.nonce = Random64();
-    s.host_vip = engine_->vip();
     Put64(s.info.data(), s.id);
-    WriteXnAddr(s.info.data() + 8, XnAddrFor(s.host_vip));
+    if (xenia_online_) {
+      WriteXnAddr(s.info.data() + 8, XeniaXnAddr(public_ip_, mac_));
+    } else {
+      s.host_vip = engine_->vip();
+      WriteXnAddr(s.info.data() + 8, XnAddrFor(s.host_vip));
+    }
     for (int i = 0; i < 16; ++i) s.info[0x2C + i] = u8(Random64());
-    if (s.online) {
+    if (s.online && xenia_online_) {
+      net::json body = {{"xuid", net::Hex64Upper(xuid_)},
+                        {"title", "Castlevania Harmony of Despair"},
+                        {"mediaId", "00000000"},
+                        {"version", "0.0.2.4"},
+                        {"sessionId", net::Hex64(s.id)},
+                        {"flags", flags},
+                        {"publicSlotsCount", pub},
+                        {"privateSlotsCount", priv},
+                        {"userIndex", 0},
+                        {"hostAddress", net::IpToString(public_ip_)},
+                        {"macAddress", net::MacToString(mac_)},
+                        {"port", kXeniaPlayerPort}};
+      auto r = xenia_->Post(xenia_->Title("/sessions"), body);
+      if (!r.ok()) {
+        REXLOG_ERROR("online: creating the session failed: {} {} {}", r.status, r.error, r.body.substr(0, 200));
+        return kFail;
+      }
+      REXLOG_INFO("online: hosting session {} on Xenia Netplay", net::Hex64(s.id));
+    } else if (s.online) {
       net::json body = {{"sessionId", net::Hex64(s.id)},   {"flags", flags},
                         {"publicSlotsCount", pub},          {"privateSlotsCount", priv},
                         {"port", kGamePort},                {"properties", PropertiesJson()}};
@@ -429,11 +644,23 @@ u32 HodOnline::SessionCreate(u32 buf) {
     s.id = Rd64(info_ptr);
     s.host_vip = Rd32(info_ptr + 8) & 0xFFFFFF;
     if (nonce_ptr) Wr64(nonce_ptr, 0);
-    if (s.host_vip) engine_->Connect(0x0A000000u | s.host_vip);
-    REXLOG_INFO("online: joining session {} hosted at {}", net::Hex64(s.id), net::VipToString(s.host_vip));
+    if (xenia_online_) {
+      s.host_vip = 0;
+      REXLOG_INFO("online: joining session {} hosted at {}", net::Hex64(s.id),
+                  net::IpToString(Rd32(info_ptr + 12)));
+    } else {
+      if (s.host_vip) engine_->Connect(0x0A000000u | s.host_vip);
+      REXLOG_INFO("online: joining session {} hosted at {}", net::Hex64(s.id), net::VipToString(s.host_vip));
+    }
   }
+  u64 id = s.id;
+  bool post_props = xenia_online_ && s.host && s.online;
   sessions_[obj] = std::move(s);
   UpdateInSession();
+  if (post_props) {
+    lock.unlock();
+    XeniaPostProperties(id);
+  }
   return kSuccess;
 }
 
@@ -443,7 +670,14 @@ u32 HodOnline::SessionDelete(u32 buf) {
   auto it = sessions_.find(obj);
   if (it == sessions_.end()) return kSuccess;
   auto& s = it->second;
-  if (s.online) {
+  if (s.online && xenia_online_) {
+    std::string path = xenia_->Title("/sessions/" + net::Hex64(s.id));
+    if (s.host) {
+      xenia_->Request("DELETE", path, {}, nullptr, 3000);
+    } else {
+      xenia_->Post(path + "/leave", {{"xuids", {net::Hex64Upper(xuid_)}}}, 3000);
+    }
+  } else if (s.online) {
     std::string path = "/sessions/" + net::Hex64(s.id);
     if (s.host) {
       engine_->lobby().Call("DELETE", path, nullptr, 3000);
@@ -468,11 +702,21 @@ u32 HodOnline::SessionJoinLeave(u32 buf, bool join) {
   net::json xuids = net::json::array(), priv = net::json::array();
   for (u32 i = 0; i < count; ++i) {
     // Local joins pass user indexes instead of XUIDs; only user 0 exists here.
-    xuids.push_back(net::Hex64(xuids_ptr ? Rd64(xuids_ptr + i * 8) : xuid_));
+    u64 x = xuids_ptr ? Rd64(xuids_ptr + i * 8) : xuid_;
+    xuids.push_back(xenia_online_ ? net::Hex64Upper(x) : net::Hex64(x));
     priv.push_back(private_ptr ? Rd32(private_ptr + i * 4) != 0 : false);
   }
   net::json body = {{"xuids", xuids}, {"privateSlots", priv}};
-  auto r = engine_->lobby().Call("POST", "/sessions/" + net::Hex64(s.id) + (join ? "/join" : "/leave"), &body);
+  std::string path = "/sessions/" + net::Hex64(s.id) + (join ? "/join" : "/leave");
+  net::LobbyResult r;
+  if (xenia_online_) {
+    if (!join) body.erase("privateSlots");
+    auto x = xenia_->Post(xenia_->Title(path), body);
+    r.status = x.status;
+    r.error = x.error.empty() ? x.body.substr(0, 200) : x.error;
+  } else {
+    r = engine_->lobby().Call("POST", path, &body);
+  }
   if (!r.ok()) {
     REXLOG_WARN("online: session {} failed: {} {}", join ? "join" : "leave", r.status, r.error);
     if (join) return r.status == 409 ? kSessionFull : (r.status == 404 ? kNoSession : kFail);
@@ -498,7 +742,11 @@ u32 HodOnline::SessionModify(u32 buf) {
   s.private_slots = priv;
   if (s.online && s.host) {
     net::json body = {{"flags", flags}, {"publicSlotsCount", pub}, {"privateSlotsCount", priv}};
-    engine_->lobby().Call("POST", "/sessions/" + net::Hex64(s.id) + "/modify", &body);
+    if (xenia_online_) {
+      xenia_->Post(xenia_->Title("/sessions/" + net::Hex64(s.id) + "/modify"), body);
+    } else {
+      engine_->lobby().Call("POST", "/sessions/" + net::Hex64(s.id) + "/modify", &body);
+    }
   }
   return kSuccess;
 }
@@ -519,9 +767,14 @@ u32 HodOnline::WriteSearchResults(const net::json& sessions, u32 max_results, u3
     u32 r = buffer + kHeader + i * kResult;
     u8* p = G(r);
     Put64(p, ParseSessionId(js.value("id", "")));
-    const auto& host = js["host"];
-    u32 vip = host.is_object() ? host.value("vip", 0u) : 0;
-    WriteXnAddr(p + 8, XnAddrFor(vip));
+    u32 vip = 0;
+    if (xenia_online_) {
+      WriteXnAddr(p + 8, XeniaSessionXnAddr(js));
+    } else {
+      const auto& host = js["host"];
+      vip = host.is_object() ? host.value("vip", 0u) : 0;
+      WriteXnAddr(p + 8, XnAddrFor(vip));
+    }
     for (int k = 0; k < 16; ++k) p[0x2C + k] = u8(Random64());
     Put32(p + 0x3C, js.value("openPublicSlotsCount", 0u));
     Put32(p + 0x40, js.value("openPrivateSlotsCount", 0u));
@@ -559,13 +812,47 @@ u32 HodOnline::WriteSearchResults(const net::json& sessions, u32 max_results, u3
         extra += kProperty;
       }
     }
-    if (vip) engine_->Connect(0x0A000000u | vip);
+    if (vip && engine_) engine_->Connect(0x0A000000u | vip);
   }
   return kSuccess;
 }
 
 u32 HodOnline::SessionSearch(u32 buf) {
   u32 num_results = Rd32(buf + 8), size = Rd32(buf + 24), results = Rd32(buf + 28);
+  if (xenia_online_) {
+    // The game's search contexts and properties become the server's filters, as in Xenia.
+    std::map<u32, net::XeniaProperty> filters;
+    u32 num_props = Rd32(buf + 12) >> 16, num_ctx = Rd32(buf + 12) & 0xFFFF;
+    u32 props_ptr = Rd32(buf + 16), ctx_ptr = Rd32(buf + 20);
+    for (u32 i = 0; ctx_ptr && i < num_ctx && i < 64; ++i) {
+      u32 id = Rd32(ctx_ptr + i * 8);
+      filters[id] = {id, true, Rd32(ctx_ptr + i * 8 + 4)};
+    }
+    for (u32 i = 0; props_ptr && i < num_props && i < 64; ++i) {
+      u32 q = props_ptr + i * 0x18, id = Rd32(q);
+      u8 type = G(q + 8)[0];
+      if (type == 4 || type == 6) continue;
+      filters[id] = {id, false, IsEightByteType(type) ? Rd64(q + 16) : Rd32(q + 16)};
+    }
+    {
+      // Game type and mode are always compared; use ours when the search leaves them out.
+      std::lock_guard lock(mutex_);
+      for (u32 id : {kContextGameType, kContextGameMode}) {
+        auto own = properties_.find(id);
+        filters.try_emplace(id, net::XeniaProperty{id, true, own != properties_.end() ? own->second.value : 0});
+      }
+    }
+    net::json f = net::json::array();
+    for (auto& [id, p] : filters) f.push_back(net::XeniaPropertyToBase64(p));
+    net::json body = {{"searchIndex", Rd32(buf)},     {"resultsCount", num_results},
+                      {"numUsers", 1},                {"searcher_xuid", net::Hex64Upper(xuid_)},
+                      {"filters", f}};
+    auto r = xenia_->Post(xenia_->Title("/sessions/search"), body);
+    auto list = r.ok() ? XeniaSessions(r.Json()) : net::json::array();
+    if (!r.ok()) REXLOG_WARN("online: session search failed: {} {}", r.status, r.error);
+    REXLOG_INFO("online: search found {} session(s)", list.size());
+    return WriteSearchResults(list, num_results, results, size);
+  }
   auto r = engine_->lobby().Call("GET", std::string("/sessions/search?limit=20&build=") + kBuild);
   if (!r.ok() || !r.body.is_array()) {
     REXLOG_WARN("online: session search failed: {} {}", r.status, r.error);
@@ -584,9 +871,14 @@ u32 HodOnline::SessionSearch(u32 buf) {
 u32 HodOnline::SessionSearchById(u32 buf) {
   u64 id = Rd64(buf + 4);
   u32 size = Rd32(buf + 12), results = Rd32(buf + 16);
-  auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(id));
   net::json list = net::json::array();
-  if (r.ok()) list.push_back(r.body);
+  if (xenia_online_) {
+    auto r = xenia_->Get(xenia_->Title("/sessions/" + net::Hex64(id)));
+    if (r.ok()) list = XeniaSessions(net::json::array({r.Json()}));
+  } else {
+    auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(id));
+    if (r.ok()) list.push_back(r.body);
+  }
   WriteSearchResults(list, 1, results, size);
   return list.empty() ? kNoSession : kSuccess;
 }
@@ -602,11 +894,18 @@ u32 HodOnline::SessionDetails(u32 buf) {
   net::json players = net::json::array();
   u32 open_pub = s.public_slots, open_priv = s.private_slots;
   if (s.online) {
-    auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(s.id) + "/details");
-    if (r.ok()) {
-      players = r.body.value("players", net::json::array());
-      open_pub = r.body.value("openPublicSlotsCount", open_pub);
-      open_priv = r.body.value("openPrivateSlotsCount", open_priv);
+    net::json details;
+    if (xenia_online_) {
+      auto r = xenia_->Get(xenia_->Title("/sessions/" + net::Hex64(s.id) + "/details"));
+      if (r.ok()) details = r.Json();
+    } else {
+      auto r = engine_->lobby().Call("GET", "/sessions/" + net::Hex64(s.id) + "/details");
+      if (r.ok()) details = r.body;
+    }
+    if (details.is_object()) {
+      players = details.value("players", net::json::array());
+      open_pub = details.value("openPublicSlotsCount", open_pub);
+      open_priv = details.value("openPrivateSlotsCount", open_priv);
     }
   }
   std::memset(G(out), 0, kDetails);
