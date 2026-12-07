@@ -69,6 +69,26 @@ index 3ebd7b9d..ba08177d 100644
    get_target_property(target_type ${target_name} TYPE)
    if (target_type STREQUAL "EXECUTABLE"
        OR target_type STREQUAL "SHARED_LIBRARY"
+diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
+index 59aba139..5842a9c9 100644
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -115,6 +115,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
+    */
+   [[nodiscard]] virtual Result<PadInfo> GetPadInfo(u32 user) = 0;
+ 
++  /**
++   * Reads a user's pad for the app's own menus: no deadzone, and not neutral while a UI block is
++   * held, so dialogs can be driven with the pad the title cannot see.
++   *
++   * @param user Slot 0 to 3.
++   * @return The state, or kNotFound when no pad is assigned to the user.
++   */
++  [[nodiscard]] virtual Result<PadState> GetMenuState(u32 user) = 0;
++
+   /**
+    * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
+    * lock held.
 diff --git a/include/rex/main_android.h b/include/rex/main_android.h
 new file mode 100644
 index 00000000..b9c5d1b8
@@ -133,6 +153,19 @@ index 73b856b8..bc8ff091 100644
  #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
    ucontext_t context_{};
    std::vector<u8> stack_;
+diff --git a/include/rex/ui/dialog.h b/include/rex/ui/dialog.h
+index d3dfedac..603820bf 100644
+--- a/include/rex/ui/dialog.h
++++ b/include/rex/ui/dialog.h
+@@ -40,6 +40,8 @@ struct PromptConfig {
+   std::string default_text = {};
+   /** Longest text the field accepts in characters. 0 means no limit. */
+   u32 max_length = 0;
++  /** Index of the button that has focus when the prompt opens. */
++  u32 default_button = 0;
+ };
+ 
+ struct PromptResult {
 diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
 index 91d0546c..3f8cbbe8 100644
 --- a/src/base/CMakeLists.txt
@@ -584,6 +617,44 @@ index eab58871..705d146c 100644
  #endif
        default:
          REX_UNHANDLED_CASE(surface_type);
+diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
+index af4990ef..a67b882b 100644
+--- a/src/hid/input_system.cpp
++++ b/src/hid/input_system.cpp
+@@ -542,6 +542,21 @@ Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSour
+   return result;
+ }
+ 
++Result<rex::hid::PadState> InputSystem::GetMenuState(u32 user) {
++  State& state = *state_;
++  std::vector<ConnectionEvent> events;
++  Result<rex::hid::PadState> result = std::unexpected(NotFound("input is not started"));
++  {
++    std::lock_guard lock(state.mutex);
++    if (state.started) {
++      state.RefreshDevicesLocked(events);
++      result = state.ReadRawLocked(user);
++    }
++  }
++  state.Fire(events);
++  return result;
++}
++
+ Result<rex::hid::PadInfo> InputSystem::GetPadInfo(u32 user) {
+   State& state = *state_;
+   std::vector<ConnectionEvent> events;
+diff --git a/src/hid/input_system.h b/src/hid/input_system.h
+index 0ea23209..cfb96b26 100644
+--- a/src/hid/input_system.h
++++ b/src/hid/input_system.h
+@@ -39,6 +39,7 @@ class InputSystem final : public rex::hid::IInputSystem {
+   [[nodiscard]] Result<rex::hid::PadKeystroke> GetKeystroke(u32 user,
+                                                             KeystrokeSource sources) override;
+   [[nodiscard]] Result<rex::hid::PadInfo> GetPadInfo(u32 user) override;
++  [[nodiscard]] Result<rex::hid::PadState> GetMenuState(u32 user) override;
+   [[nodiscard]] ScopeGuard OnConnectionChange(
+       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
+   void AcquireUIBlock() override;
 diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
 index bf5fa602..ac082158 100644
 --- a/src/hid/keyboard_mouse_pad.cpp
@@ -737,6 +808,467 @@ index a9e2b13b..5c86c330 100644
    }
    if (!heap->AllocFixed(base_address_, alloc_size, 4096,
                          kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle,
+diff --git a/src/ui/imgui_host.cpp b/src/ui/imgui_host.cpp
+index b9161c45..9eb0c1cc 100644
+--- a/src/ui/imgui_host.cpp
++++ b/src/ui/imgui_host.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+ #include <iterator>
+@@ -319,6 +320,9 @@ void ImGuiHost::Initialize() {
+   };
+ 
+   io.IniFilename = nullptr;
++  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
++  io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
++  io.ConfigNavCursorVisibleAlways = true;
+   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+ 
+   ImFontConfig font_config;
+@@ -329,8 +333,38 @@ void ImGuiHost::Initialize() {
+       0x00FF,
+       0,
+   };
+-  io.Fonts->AddFontFromMemoryCompressedBase85TTF(kProggyTinyCompressedDataBase85, 10.0f,
+-                                                 &font_config, kFontGlyphRanges);
++  // A system sans-serif font reads far better than the bitmap font on phones and high DPI screens.
++  static const char* const kSystemFonts[] = {
++#if REX_PLATFORM_WIN32
++      "C:\\Windows\\Fonts\\segoeui.ttf",
++      "C:\\Windows\\Fonts\\arial.ttf",
++#elif defined(__ANDROID__)
++      "/system/fonts/Roboto-Medium.ttf",
++      "/system/fonts/Roboto-Regular.ttf",
++      "/system/fonts/DroidSans.ttf",
++#else
++      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
++      "/usr/share/fonts/TTF/DejaVuSans.ttf",
++      "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
++      "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
++#endif
++  };
++  bool system_font = false;
++  for (const char* path : kSystemFonts) {
++    std::error_code exists_ec;
++    if (!std::filesystem::exists(path, exists_ec)) {
++      continue;
++    }
++    ImFontConfig ttf_config;
++    if (io.Fonts->AddFontFromFileTTF(path, 18.0f, &ttf_config)) {
++      system_font = true;
++      break;
++    }
++  }
++  if (!system_font) {
++    io.Fonts->AddFontFromMemoryCompressedBase85TTF(kProggyTinyCompressedDataBase85, 10.0f,
++                                                   &font_config, kFontGlyphRanges);
++  }
+ 
+ #if REX_PLATFORM_WIN32
+   const char* jp_font_path = "C:\\Windows\\Fonts\\msgothic.ttc";
+@@ -358,6 +392,63 @@ void ImGuiHost::SetDisplay(u32 physical_width, u32 physical_height, f32 content_
+   content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
+ }
+ 
++void ImGuiHost::FeedMenuPad(bool connected, u16 buttons, i16 lx, i16 ly) {
++  if (!connected) {
++    buttons = 0;
++    lx = 0;
++    ly = 0;
++  }
++  if (dialogs_.empty()) {
++    pad_had_dialogs_ = false;
++    pad_ignored_ = 0;
++    return;
++  }
++  if (!pad_had_dialogs_) {
++    pad_had_dialogs_ = true;
++    pad_ignored_ = buttons;
++    pad_buttons_ = 0;
++  }
++  pad_ignored_ &= buttons;
++  buttons = static_cast<u16>(buttons & ~pad_ignored_);
++
++  ContextScope scope(context_);
++  ImGuiIO& io = ImGui::GetIO();
++  // Bits of PadButton (rex/hid/pad.h).
++  static constexpr std::pair<u16, ImGuiKey> kKeys[] = {
++      {0x0001, ImGuiKey_GamepadDpadUp},    {0x0002, ImGuiKey_GamepadDpadDown},
++      {0x0004, ImGuiKey_GamepadDpadLeft},  {0x0008, ImGuiKey_GamepadDpadRight},
++      {0x0010, ImGuiKey_GamepadStart},     {0x0020, ImGuiKey_GamepadBack},
++      {0x0040, ImGuiKey_GamepadL3},        {0x0080, ImGuiKey_GamepadR3},
++      {0x0100, ImGuiKey_GamepadL1},        {0x0200, ImGuiKey_GamepadR1},
++      {0x1000, ImGuiKey_GamepadFaceDown},  {0x2000, ImGuiKey_GamepadFaceRight},
++      {0x4000, ImGuiKey_GamepadFaceLeft},  {0x8000, ImGuiKey_GamepadFaceUp},
++  };
++  const u16 changed = static_cast<u16>(buttons ^ pad_buttons_);
++  for (const auto& [bit, key] : kKeys) {
++    if (changed & bit) {
++      io.AddKeyEvent(key, (buttons & bit) != 0);
++    }
++  }
++  pad_buttons_ = buttons;
++  auto axis = [](i32 v) {
++    constexpr f32 kDeadzone = 0.35f;
++    const f32 f = std::clamp(static_cast<f32>(v) / 32767.0f, 0.0f, 1.0f);
++    return f < kDeadzone ? 0.0f : (f - kDeadzone) / (1.0f - kDeadzone);
++  };
++  const std::pair<ImGuiKey, f32> sticks[] = {
++      {ImGuiKey_GamepadLStickLeft, axis(-static_cast<i32>(lx))},
++      {ImGuiKey_GamepadLStickRight, axis(lx)},
++      {ImGuiKey_GamepadLStickUp, axis(ly)},
++      {ImGuiKey_GamepadLStickDown, axis(-static_cast<i32>(ly))},
++  };
++  for (const auto& [key, value] : sticks) {
++    io.AddKeyAnalogEvent(key, value > 0.0f, value);
++  }
++  if (buttons != 0 || lx != 0 || ly != 0) {
++    changed_ = true;
++  }
++}
++
+ bool ImGuiHost::NeedsContinuousPaint() const {
+   return changed_ || std::ranges::any_of(dialogs_, [](const DialogEntry& entry) {
+            return entry.dialog->NeedsContinuousPaint();
+diff --git a/src/ui/imgui_host.h b/src/ui/imgui_host.h
+index c7ccce94..ce748846 100644
+--- a/src/ui/imgui_host.h
++++ b/src/ui/imgui_host.h
+@@ -61,6 +61,17 @@ class ImGuiHost final {
+   bool HandleEvent(UIEvent& event);
+   void HandleEvent(InputEvent& event);
+   ImDrawData* BuildFrame();
++  /**
++   * Feeds a controller to the dialogs for gamepad navigation. Call it before BuildFrame. Buttons
++   * held when the first dialog opens are ignored until released, so the press that opened a dialog
++   * does not also answer it.
++   *
++   * @param connected False when no pad is assigned, which releases every key.
++   * @param buttons PadButton bits.
++   * @param lx Left stick X, right positive.
++   * @param ly Left stick Y, up positive.
++   */
++  void FeedMenuPad(bool connected, u16 buttons, i16 lx, i16 ly);
+   bool NeedsContinuousPaint() const;
+ 
+  private:
+@@ -98,6 +109,9 @@ class ImGuiHost final {
+   bool reset_mouse_position_after_next_frame_ = false;
+   bool text_input_active_ = false;
+   bool changed_ = false;
++  u16 pad_buttons_ = 0;
++  u16 pad_ignored_ = 0;
++  bool pad_had_dialogs_ = false;
+   u32 display_width_ = 0;
+   u32 display_height_ = 0;
+   f32 content_scale_ = 1.0f;
+diff --git a/src/ui/prompt.cpp b/src/ui/prompt.cpp
+index 079513ad..7c43583c 100644
+--- a/src/ui/prompt.cpp
++++ b/src/ui/prompt.cpp
+@@ -1,5 +1,10 @@
+ #include "ui/prompt.h"
+ 
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cstring>
++#include <cstdio>
+ #include <format>
+ 
+ #include <imgui.h>
+@@ -12,6 +17,22 @@ namespace {
+ 
+ constexpr u32 kDefaultTextCapacity = 1024;
+ 
++// Rows of the on-screen keyboard, lower case and shifted.
++constexpr std::array<const char*, 4> kKeyRows = {"1234567890", "qwertyuiop", "asdfghjkl'",
++                                                 "zxcvbnm,.-"};
++constexpr std::array<const char*, 4> kShiftRows = {"!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL\"",
++                                                   "ZXCVBNM?_/"};
++
++// The prompt is sized from the window, so it reads the same on a phone and on a monitor.
++f32 PromptFontSize() {
++  const ImVec2 display = ImGui::GetIO().DisplaySize;
++  return std::clamp(std::min(display.x, display.y) * 0.045f, 16.0f, 40.0f);
++}
++
++bool PadPressed(ImGuiKey key) {
++  return ImGui::IsKeyPressed(key, false);
++}
++
+ }  // namespace
+ 
+ PromptDialog::PromptDialog(PromptConfig config, PromptDone done)
+@@ -47,69 +68,211 @@ void PromptDialog::Choose(u32 button, std::string text) {
+   closing_ = true;
+ }
+ 
++void PromptDialog::Cancel() {
++  ImGui::CloseCurrentPopup();
++  Complete({});
++  closing_ = true;
++}
++
+ std::string PromptDialog::GetText() const {
+   return std::string(buffer_.data());
+ }
+ 
+-void PromptDialog::DrawButtons() {
+-  for (size_t index = 0; index < buttons_.size(); ++index) {
+-    if (index != 0) {
+-      ImGui::SameLine();
++void PromptDialog::TypeText(std::string_view text) {
++  const size_t length = std::strlen(buffer_.data());
++  const size_t room = buffer_.size() - 1 - length;
++  const size_t count = std::min(room, text.size());
++  std::memcpy(buffer_.data() + length, text.data(), count);
++  buffer_[length + count] = '\0';
++}
++
++void PromptDialog::Backspace() {
++  size_t length = std::strlen(buffer_.data());
++  // Remove a whole UTF-8 sequence.
++  while (length > 0) {
++    --length;
++    const auto byte = static_cast<unsigned char>(buffer_[length]);
++    buffer_[length] = '\0';
++    if ((byte & 0xC0) != 0x80) {
++      break;
+     }
+-    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str())) {
++  }
++}
++
++void PromptDialog::DrawHints(const char* text) {
++  ImGui::Spacing();
++  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
++  ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.75f);
++  ImGui::TextWrapped("%s", text);
++  ImGui::PopFont();
++  ImGui::PopStyleColor();
++}
++
++void PromptDialog::DrawButtons(f32 width, bool first_draw) {
++  // A vertical list, like the console's guide menus: up and down move, A picks.
++  const u32 focus = config_.default_button < buttons_.size() ? config_.default_button : 0;
++  const f32 height = ImGui::GetFontSize() * 2.0f;
++  for (size_t index = 0; index < buttons_.size(); ++index) {
++    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str(),
++                      ImVec2(width, height))) {
+       ImGui::CloseCurrentPopup();
+       Choose(static_cast<u32>(index), {});
+       return;
+     }
++    if (first_draw && index == focus) {
++      ImGui::SetKeyboardFocusHere(-1);
++    }
++  }
++  DrawHints("A Select   B Back");
++  if (PadPressed(ImGuiKey_GamepadFaceRight) || PadPressed(ImGuiKey_Escape)) {
++    Cancel();
+   }
+ }
+ 
+-void PromptDialog::DrawInput() {
+-  const bool entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
+-                                        ImGuiInputTextFlags_EnterReturnsTrue);
+-  bool accepted = entered;
+-  if (ImGui::Button("OK")) {
+-    accepted = true;
++void PromptDialog::DrawKeyboard(f32 width, bool first_draw) {
++  const auto& rows = shift_ ? kShiftRows : kKeyRows;
++  const ImGuiStyle& style = ImGui::GetStyle();
++  const f32 key = (width - style.ItemSpacing.x * 9.0f) / 10.0f;
++  const ImVec2 key_size(key, key * 0.8f);
++  for (size_t row = 0; row < rows.size(); ++row) {
++    const char* keys = rows[row];
++    for (size_t col = 0; keys[col] != '\0'; ++col) {
++      if (col != 0) {
++        ImGui::SameLine();
++      }
++      const char ch[2] = {keys[col], '\0'};
++      ImGui::PushID(static_cast<int>(row * 16 + col));
++      const bool typed = ImGui::Button(ch, key_size);
++      ImGui::PopID();
++      if (typed) {
++        TypeText(ch);
++        if (shift_) {
++          shift_ = false;
++        }
++      }
++      if (first_draw && row == 1 && col == 0) {
++        ImGui::SetKeyboardFocusHere(-1);
++      }
++    }
++  }
++  const f32 wide = (width - style.ItemSpacing.x * 3.0f) / 4.0f;
++  const ImVec2 wide_size(wide, key_size.y);
++  if (ImGui::Button(shift_ ? "SHIFT##shift" : "Shift##shift", wide_size)) {
++    shift_ = !shift_;
++  }
++  ImGui::SameLine();
++  if (ImGui::Button("Space##space", wide_size)) {
++    TypeText(" ");
+   }
+   ImGui::SameLine();
+-  if (ImGui::Button("Cancel")) {
++  if (ImGui::Button("Delete##back", wide_size)) {
++    Backspace();
++  }
++  ImGui::SameLine();
++  if (ImGui::Button("Done##done", wide_size)) {
+     ImGui::CloseCurrentPopup();
+-    Complete({});
+-    closing_ = true;
++    Choose(0, GetText());
+     return;
+   }
+-  if (accepted) {
++
++  if (PadPressed(ImGuiKey_GamepadFaceLeft)) {
++    Backspace();
++  }
++  if (PadPressed(ImGuiKey_GamepadFaceUp)) {
++    TypeText(" ");
++  }
++  if (PadPressed(ImGuiKey_GamepadL1) || PadPressed(ImGuiKey_GamepadL3)) {
++    shift_ = !shift_;
++  }
++  if (PadPressed(ImGuiKey_GamepadStart)) {
+     ImGui::CloseCurrentPopup();
+     Choose(0, GetText());
+   }
+ }
+ 
++void PromptDialog::DrawInput(f32 width, bool first_draw) {
++  ImGui::SetNextItemWidth(width);
++  const bool entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
++                                        ImGuiInputTextFlags_EnterReturnsTrue);
++  if (entered) {
++    ImGui::CloseCurrentPopup();
++    Choose(0, GetText());
++    return;
++  }
++  ImGui::Spacing();
++  DrawKeyboard(width, first_draw);
++  if (closing_) {
++    return;
++  }
++  DrawHints("X Delete   Y Space   LB Shift   START Done   B Cancel");
++  // B cancels unless a text field is being edited with a keyboard.
++  if (PadPressed(ImGuiKey_GamepadFaceRight) ||
++      (PadPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) {
++    Cancel();
++  }
++}
++
+ bool PromptDialog::Draw(ImGuiIO& io) {
+-  (void)io;
+   bool first_draw = false;
+   if (!opened_) {
+     ImGui::OpenPopup(label_.c_str());
+     opened_ = true;
+     first_draw = true;
+   }
+-  if (!ImGui::BeginPopupModal(label_.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
++  const f32 font_size = PromptFontSize();
++  ImGui::PushFont(nullptr, font_size);
++  const f32 window_width =
++      std::min(io.DisplaySize.x * 0.92f, font_size * (config_.text_input ? 26.0f : 22.0f));
++  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
++                          ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++  ImGui::SetNextWindowSizeConstraints(ImVec2(window_width, 0.0f),
++                                      ImVec2(window_width, io.DisplaySize.y * 0.95f));
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(font_size, font_size));
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, font_size * 0.4f);
++  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, font_size * 0.25f);
++  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(font_size * 0.35f, font_size * 0.35f));
++  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(font_size * 0.5f, font_size * 0.3f));
++  // The focused item must stand out from across the room on a TV or handheld.
++  ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
++  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
++  const bool open = ImGui::BeginPopupModal(
++      label_.c_str(), nullptr,
++      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
++          ImGuiWindowFlags_NoSavedSettings);
++  if (!open) {
++    ImGui::PopStyleColor(2);
++    ImGui::PopStyleVar(5);
++    ImGui::PopFont();
+     Complete({});
+     closing_ = true;
+     return false;
+   }
++  const f32 content_width = window_width - font_size * 2.0f;
++  ImGui::PushFont(nullptr, font_size * 1.2f);
++  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + content_width);
++  ImGui::TextUnformatted(config_.title.c_str());
++  ImGui::PopTextWrapPos();
++  ImGui::PopFont();
++  ImGui::Separator();
++  ImGui::Spacing();
+   if (!config_.body.empty()) {
+-    ImGui::TextWrapped("%s", config_.body.c_str());
+-  }
+-  if (first_draw) {
+-    ImGui::SetKeyboardFocusHere();
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + content_width);
++    ImGui::TextUnformatted(config_.body.c_str());
++    ImGui::PopTextWrapPos();
++    ImGui::Spacing();
+   }
+   if (config_.text_input) {
+-    DrawInput();
++    DrawInput(content_width, first_draw);
+   } else {
+-    DrawButtons();
++    DrawButtons(content_width, first_draw);
++  }
++  if (first_draw) {
++    ImGui::SetNavCursorVisible(true);
+   }
+-  ImGui::Spacing();
+   ImGui::EndPopup();
++  ImGui::PopStyleColor(2);
++  ImGui::PopStyleVar(5);
++  ImGui::PopFont();
+   return !closing_;
+ }
+ 
+diff --git a/src/ui/prompt.h b/src/ui/prompt.h
+index 72265c7b..57034f83 100644
+--- a/src/ui/prompt.h
++++ b/src/ui/prompt.h
+@@ -70,8 +70,13 @@ class PromptDialog final : public DialogBase {
+ 
+  private:
+   void Complete(PromptResult result);
+-  void DrawButtons();
+-  void DrawInput();
++  void Cancel();
++  void DrawButtons(f32 width, bool first_draw);
++  void DrawInput(f32 width, bool first_draw);
++  void DrawKeyboard(f32 width, bool first_draw);
++  void DrawHints(const char* text);
++  void TypeText(std::string_view text);
++  void Backspace();
+ 
+   PromptConfig config_;
+   PromptDone done_;
+@@ -80,6 +85,7 @@ class PromptDialog final : public DialogBase {
+   std::string label_;
+   bool opened_ = false;
+   bool closing_ = false;
++  bool shift_ = false;
+ };
+ 
+ }  // namespace rex::ui
 diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
 index 66350ba1..e4a73e86 100644
 --- a/src/ui/sdl3/sdl3_ui_driver.cpp
@@ -755,6 +1287,87 @@ index 66350ba1..e4a73e86 100644
    if (void* surface =
            SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
      result.type = NativeWindow::Type::kWayland;
+diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
+index bf7dcd0a..00b8c4bb 100644
+--- a/src/ui/ui_state.h
++++ b/src/ui/ui_state.h
+@@ -178,6 +178,13 @@ struct UISystem::State {
+   void UpdateCursorTimeout();
+   void SyncOverlayBlock();
+   void DestroyPrompts() const;
++  struct MenuPad {
++    bool connected = false;
++    u16 buttons = 0;
++    i16 lx = 0;
++    i16 ly = 0;
++  };
++  MenuPad ReadMenuPad();
+   void CreateImGui();
+   void CreateToast();
+   void ReleaseToast();
+diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
+index ef0169da..7d154301 100644
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -1,6 +1,7 @@
+ #include "ui/ui_system.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <atomic>
+ #include <exception>
+ #include <format>
+@@ -247,6 +248,29 @@ ui::Style& UISystem::GetStyle() {
+   return state_->style;
+ }
+ 
++UISystem::State::MenuPad UISystem::State::ReadMenuPad() {
++  // Any user's pad drives the dialogs, as the guide menu does on the console.
++  MenuPad pad;
++  if (!input) {
++    return pad;
++  }
++  for (u32 user = 0; user < 4; ++user) {
++    auto state = input->GetMenuState(user);
++    if (!state) {
++      continue;
++    }
++    pad.connected = true;
++    pad.buttons |= state->buttons;
++    if (std::abs(state->thumb_lx) > std::abs(pad.lx)) {
++      pad.lx = state->thumb_lx;
++    }
++    if (std::abs(state->thumb_ly) > std::abs(pad.ly)) {
++      pad.ly = state->thumb_ly;
++    }
++  }
++  return pad;
++}
++
+ void UISystem::State::CreateImGui() {
+   ui::ImGuiHost::Hooks hooks;
+   hooks.set_text_input = [this](bool active) { driver->SetTextInputActive(active); };
+@@ -516,9 +540,11 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+   if (s.stopping.load() || s.dialog_count.load(std::memory_order_relaxed) == 0) {
+     return;
+   }
++  // Read the pad here, not on the UI thread: a pad read can wait for the UI thread.
++  const State::MenuPad pad = s.ReadMenuPad();
+   std::lock_guard frame(s.frame_mutex);
+   ImDrawData* data = nullptr;
+-  (void)RunSynchronous([&s, &data] {
++  (void)RunSynchronous([&s, &data, &pad] {
+     if (!s.imgui) {
+       return;
+     }
+@@ -528,6 +554,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+       s.applied_style = s.style;
+     }
+     s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
++    s.imgui->FeedMenuPad(pad.connected, pad.buttons, pad.lx, pad.ly);
+     data = s.imgui->BuildFrame();
+     s.SyncOverlayBlock();
+   });
 diff --git a/src/xam/content_manager.cpp b/src/xam/content_manager.cpp
 index f347874f..cc47f7ad 100644
 --- a/src/xam/content_manager.cpp
@@ -775,6 +1388,22 @@ index f347874f..cc47f7ad 100644
      if (!IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
        continue;
      }
+diff --git a/src/xam/xam_ui.cpp b/src/xam/xam_ui.cpp
+index ccb10f2c..2a8435df 100644
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -231,7 +231,10 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
+     result = XAMDispatchHeadless(run, overlapped.GetGuestAddress());
+   } else {
+     ui::PromptConfig config{
+-        .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
++        .title = title.empty() ? "Message Box" : title,
++        .body = text_str,
++        .buttons = buttons,
++        .default_button = active_button < buttons.size() ? active_button : 0};
+     auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
+       *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
+       return kernel::X_ERROR_SUCCESS;
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index e90cd21c..35095582 100644
 --- a/thirdparty/CMakeLists.txt
