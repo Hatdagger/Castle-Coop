@@ -23,8 +23,8 @@ class OnlineSettings : public rex::SettingOwner {
  public:
   OnlineSettings() : SettingOwner("online") {}
 
-  REX_SETTING(bool, enabled, false, "Play online through the Castle Coop lobby", rex::kInitOnly);
-  REX_SETTING(std::string, lobby, "", "Lobby URL, for example https://castle-coop-lobby.example.workers.dev",
+  REX_SETTING(bool, enabled, false, "Play online (through the lobby) or on the local network", rex::kInitOnly);
+  REX_SETTING(std::string, lobby, "", "Lobby URL (for example https://castle-coop-lobby.example.workers.dev), or lan to play on the local network with no server",
               rex::kInitOnly);
   REX_SETTING(std::string, gamertag, "Player", "Name other players see (15 characters at most)",
               rex::kInitOnly);

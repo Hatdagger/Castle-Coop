@@ -1,6 +1,9 @@
 #include "lobby.h"
 
+#include "lan.h"
+
 #include <cstdio>
+#include <cstdlib>
 
 namespace castle::net {
 
@@ -54,9 +57,17 @@ std::optional<MachineInfo> MachineInfo::FromJson(const json& j) {
 }
 
 LobbyClient::LobbyClient(std::string base_url, uint32_t title_id)
-    : base_(std::move(base_url)), title_id_(title_id), http_(CreateHttpClient()) {
+    : base_(std::move(base_url)), title_id_(title_id) {
   while (!base_.empty() && base_.back() == '/') base_.pop_back();
+  if (base_ == "lan" || base_.rfind("lan:", 0) == 0) {
+    uint16_t port = base_.size() > 4 ? uint16_t(std::atoi(base_.c_str() + 4)) : 0;
+    lan_ = std::make_unique<LanDirectory>(title_id_, port);
+  } else {
+    http_ = CreateHttpClient();
+  }
 }
+
+LobbyClient::~LobbyClient() = default;
 
 bool LobbyClient::registered() const {
   std::lock_guard lock(mutex_);
@@ -70,6 +81,7 @@ uint32_t LobbyClient::vip() const {
 
 LobbyResult LobbyClient::Call(const std::string& method, const std::string& path, const json* body,
                               int timeout_ms) {
+  if (lan_) return lan_->Call(method, path, body, timeout_ms);
   char title[9];
   std::snprintf(title, sizeof(title), "%08X", title_id_);
   std::vector<std::pair<std::string, std::string>> headers = {

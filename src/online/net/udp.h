@@ -32,6 +32,8 @@ std::string IpToString(uint32_t ip);
 std::optional<uint32_t> ResolveIPv4(const std::string& host);
 /** The IPv4 addresses of this machine's interfaces that are up, loopback excluded. */
 std::vector<uint32_t> LocalIPv4Addresses();
+/** The subnet broadcast addresses of the interfaces that are up, loopback excluded. */
+std::vector<uint32_t> LocalBroadcastAddresses();
 /** Starts the socket library once per process (WSAStartup on Windows). */
 void InitSockets();
 
@@ -46,6 +48,11 @@ class UdpSocket {
 
   /** Opens a non-blocking UDP socket bound to ip:port (port 0 picks one). */
   bool Open(uint32_t ip, uint16_t port);
+  /**
+   * Opens a socket that can send broadcasts and shares its port with other processes, so that
+   * several copies of the game on one machine all hear LAN announcements.
+   */
+  bool OpenBroadcast(uint16_t port);
   void Close();
   bool is_open() const { return fd_ != kInvalid; }
   /** The bound address; ip is 0 when bound to any address. */
@@ -65,6 +72,7 @@ class UdpSocket {
 
  private:
   static constexpr intptr_t kInvalid = -1;
+  bool OpenImpl(uint32_t ip, uint16_t port, bool broadcast);
   intptr_t fd_ = kInvalid;
 };
 

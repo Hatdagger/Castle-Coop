@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Two netplay peers on one machine, through the local lobby (wrangler dev) and a local coturn.
+#   0. lan:    no lobby at all; the peers find each other by LAN broadcast (online.lobby = lan).
 #   1. direct: the joiner finds the host's session and they connect over UDP (LAN/punched).
 #   2. relay:  both peers refuse direct paths, so every packet goes through TURN.
 # Needs: node + npm install in online/lobby, coturn (turnserver), and a built castle_net_peer
@@ -30,13 +31,15 @@ for _ in $(seq 120); do curl -sf "http://127.0.0.1:$lobby_port/v1/health" >/dev/
 
 run_pair() {
   local mode="$1"; shift
+  local lobby="http://127.0.0.1:$lobby_port"
+  [[ $mode == lan ]] && lobby=lan
   echo "== $mode"
-  "$peer" --lobby "http://127.0.0.1:$lobby_port" --name Alucard --build "$mode" --host --seconds 25 "$@" \
+  "$peer" --lobby "$lobby" --name Alucard --build "$mode" --host --seconds 25 "$@" \
     > "$tmp/host-$mode.log" 2>&1 &
   local host=$!
   sleep 2
   local rc=0
-  "$peer" --lobby "http://127.0.0.1:$lobby_port" --name Shanoa --build "$mode" --join --expect 50 --seconds 20 "$@" \
+  "$peer" --lobby "$lobby" --name Shanoa --build "$mode" --join --expect 50 --seconds 20 "$@" \
     | tee "$tmp/join-$mode.log" || rc=$?
   wait "$host" || true
   cat "$tmp/host-$mode.log"
@@ -44,6 +47,8 @@ run_pair() {
 }
 
 fail=0
+run_pair lan || fail=1
+grep -q "route=0" "$tmp/join-lan.log" || { echo "lan run did not use a LAN route"; fail=1; }
 run_pair direct || fail=1
 grep -q "route=1\|route=0" "$tmp/join-direct.log" || { echo "direct run did not use a direct route"; fail=1; }
 run_pair relay --relay-only || fail=1

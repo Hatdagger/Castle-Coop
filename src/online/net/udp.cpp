@@ -99,6 +99,48 @@ std::vector<uint32_t> LocalIPv4Addresses() {
   return out;
 }
 
+std::vector<uint32_t> LocalBroadcastAddresses() {
+  std::vector<uint32_t> out;
+  auto add = [&](uint32_t b) {
+    for (uint32_t x : out) if (x == b) return;
+    out.push_back(b);
+  };
+#if defined(_WIN32)
+  ULONG size = 16 * 1024;
+  std::vector<uint8_t> buf(size);
+  auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+  ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+  ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &size);
+  if (rc == ERROR_BUFFER_OVERFLOW) {
+    buf.resize(size);
+    addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+    rc = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &size);
+  }
+  if (rc != NO_ERROR) return out;
+  for (auto* a = addrs; a; a = a->Next) {
+    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+    for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+      if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+      uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr.s_addr);
+      unsigned len = u->OnLinkPrefixLength;
+      if (len == 0 || len >= 31) continue;
+      add(ip | (0xFFFFFFFFu >> len));
+    }
+  }
+#else
+  ifaddrs* list = nullptr;
+  if (getifaddrs(&list) != 0) return out;
+  for (auto* i = list; i; i = i->ifa_next) {
+    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+    if (!(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+    if (!(i->ifa_flags & IFF_BROADCAST) || !i->ifa_broadaddr) continue;
+    add(ntohl(reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr)->sin_addr.s_addr));
+  }
+  freeifaddrs(list);
+#endif
+  return out;
+}
+
 static sockaddr_in ToSockaddr(uint32_t ip, uint16_t port) {
   sockaddr_in sa{};
   sa.sin_family = AF_INET;
@@ -118,7 +160,11 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& o) noexcept {
   return *this;
 }
 
-bool UdpSocket::Open(uint32_t ip, uint16_t port) {
+bool UdpSocket::Open(uint32_t ip, uint16_t port) { return OpenImpl(ip, port, false); }
+
+bool UdpSocket::OpenBroadcast(uint16_t port) { return OpenImpl(0, port, true); }
+
+bool UdpSocket::OpenImpl(uint32_t ip, uint16_t port, bool broadcast) {
   InitSockets();
   Close();
   auto s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -137,6 +183,12 @@ bool UdpSocket::Open(uint32_t ip, uint16_t port) {
   int buf = 1 << 20;
   setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buf), sizeof(buf));
   setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buf), sizeof(buf));
+  if (broadcast) {
+    int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on));
+    // Every socket bound with SO_REUSEADDR gets its own copy of a broadcast.
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&on), sizeof(on));
+  }
   sockaddr_in sa = ToSockaddr(ip, port);
   fd_ = static_cast<intptr_t>(s);
   if (::bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) {

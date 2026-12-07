@@ -98,9 +98,11 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
   xuid_ = 0x0009000000000000ull | (machine_id_ & 0x0000FFFFFFFFFFFFull);
   gamertag_ = settings_.gamertag.Get().substr(0, 15);
 
+  // online.lobby = lan: find games on the local network by broadcast, with no server.
+  const bool lan = settings_.lobby.Get() == "lan" || settings_.lobby.Get().rfind("lan:", 0) == 0;
 #if defined(__ANDROID__)
   // The lobby client calls Java's HttpURLConnection; this runs on SDL's Java-created thread.
-  if (!net::AndroidHttpInit(SDL_GetAndroidJNIEnv())) {
+  if (!lan && !net::AndroidHttpInit(SDL_GetAndroidJNIEnv())) {
     REXLOG_ERROR("online: the Java HTTP helper is missing from the APK, staying offline");
     return;
   }
@@ -113,8 +115,8 @@ void HodOnline::Start(const std::filesystem::path& user_root) {
   cfg.xuid = xuid_;
   cfg.machine_id = machine_id_;
   cfg.transport_port = u16(settings_.udp_port.Get());
-  cfg.allow_direct = !settings_.relay_only.Get();
-  cfg.allow_lan = !settings_.relay_only.Get();
+  cfg.allow_direct = !settings_.relay_only.Get() || lan;
+  cfg.allow_lan = !settings_.relay_only.Get() || lan;
   cfg.log = [](const std::string& s) { REXLOG_INFO("online: {}", s); };
   engine_ = std::make_unique<net::Engine>(cfg);
   std::string error;

@@ -1,4 +1,6 @@
 // Unit checks for the hash and STUN code. Exit code 0 means all passed.
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -79,6 +81,42 @@ int main() {
       R"({"vip":66051,"gamertag":"Alucard","xuid":"0009000000000001","endpoints":[{"kind":"lan","addr":"192.168.1.5:3074"},{"kind":"relay","addr":"1.2.3.4:5"}]})"));
   CHECK(info && info->vip == 66051 && info->xuid == 0x0009000000000001ull && info->endpoints.size() == 2);
   CHECK(info && info->endpoints[1].kind == Endpoint::kRelay);
+
+  // LAN directory: three machines on one host, sharing a test discovery port.
+  {
+    LobbyClient a("lan:30799", 0x58410A7A), b("lan:30799", 0x58410A7A), c("lan:30799", 0x58410A7A);
+    std::vector<Endpoint> none;
+    CHECK(a.Register(0x1111, "Alucard", 0x0009000000001111ull, "t1", none).ok());
+    CHECK(b.Register(0x2222, "Shanoa", 0x0009000000002222ull, "t1", none).ok());
+    CHECK(c.Register(0x3333, "Soma", 0x0009000000003333ull, "t2", none).ok());
+    CHECK(a.vip() != 0 && a.vip() != b.vip());
+    json create = {{"sessionId", "8000000000000abc"}, {"flags", 3}, {"publicSlotsCount", 2},
+                   {"privateSlotsCount", 0}, {"port", 1000}};
+    CHECK(a.Call("POST", "/sessions", &create).status == 201);
+    json host_join = {{"xuids", {"0009000000001111"}}};
+    CHECK(a.Call("POST", "/sessions/8000000000000abc/join", &host_join).ok());
+    json found;
+    for (int i = 0; i < 40 && found.is_null(); ++i) {
+      auto r = b.Call("GET", "/sessions/search?limit=20&build=t1");
+      if (r.ok() && r.body.is_array() && !r.body.empty()) found = r.body[0];
+      else std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK(found.value("id", "") == "8000000000000abc");
+    CHECK(found["host"].value("vip", 0u) == a.vip());
+    CHECK(b.LookupMachine(a.vip()).ok());
+    json b_join = {{"xuids", {"0009000000002222"}}};
+    auto jr = b.Call("POST", "/sessions/8000000000000abc/join", &b_join, 3000);
+    CHECK(jr.status == 201 && jr.body.value("openPublicSlotsCount", -1) == 0);
+    // c runs another build, and the session is full anyway.
+    json c_join = {{"xuids", {"0009000000003333"}}};
+    CHECK(c.Call("POST", "/sessions/8000000000000abc/join", &c_join, 3000).status == 409);
+    auto hb = a.Heartbeat(nullptr);  // The host is told to probe the newcomer.
+    CHECK(hb.ok() && hb.body["inbox"].size() == 1 && hb.body["inbox"][0].value("vip", 0u) == b.vip());
+    auto lr = b.Call("POST", "/sessions/8000000000000abc/leave", &b_join, 3000);
+    CHECK(lr.ok() && lr.body.value("openPublicSlotsCount", -1) == 1);
+    CHECK(a.Call("DELETE", "/sessions/8000000000000abc").ok());
+    CHECK(b.Call("POST", "/sessions/8000000000000abc/modify", &create).status != 200);
+  }
 
   std::printf(failures ? "%d failures\n" : "all unit checks passed\n", failures);
   return failures ? 1 : 0;

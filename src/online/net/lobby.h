@@ -43,9 +43,18 @@ std::string VipToString(uint32_t vip);
 std::string Hex64(uint64_t v);
 uint64_t ParseHex64(const std::string& s);
 
+class LanDirectory;
+
 class LobbyClient {
  public:
+  /**
+   * base_url is the lobby worker's URL, or "lan" (optionally "lan:<port>") to find games on the
+   * local network by broadcast instead, with no server (see lan.h).
+   */
   LobbyClient(std::string base_url, uint32_t title_id);
+  ~LobbyClient();
+
+  bool is_lan() const { return lan_ != nullptr; }
 
   /** Registers this machine and keeps the token. */
   LobbyResult Register(uint64_t machine_id, const std::string& gamertag, uint64_t xuid,
@@ -66,6 +75,7 @@ class LobbyClient {
   std::string base_;
   uint32_t title_id_;
   std::unique_ptr<HttpClient> http_;
+  std::unique_ptr<LanDirectory> lan_;
   mutable std::mutex mutex_;
   std::string token_;
   uint32_t vip_ = 0;
