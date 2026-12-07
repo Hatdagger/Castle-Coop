@@ -18,6 +18,8 @@ final class Options {
     static final String KEY_ONLINE = "online_mode";
     static final String KEY_SERVER = "online_server";
     static final String KEY_UPNP = "online_upnp";
+    static final String KEY_FAST_CORES = "fast_cores";
+    static final String KEY_SHOW_FPS = "show_fps";
 
     /** Online modes, in the order the launcher cycles them. */
     static final String[] ONLINE_MODES = {"off", "xenia", "lan", "custom"};
@@ -39,6 +41,8 @@ final class Options {
     String onlineMode() { return prefs.getString(KEY_ONLINE, "off"); }
     String server() { return prefs.getString(KEY_SERVER, ""); }
     boolean upnp() { return prefs.getBoolean(KEY_UPNP, true); }
+    boolean fastCores() { return prefs.getBoolean(KEY_FAST_CORES, true); }
+    boolean showFps() { return prefs.getBoolean(KEY_SHOW_FPS, false); }
 
     void setName(String v) {
         String name = v.trim();
@@ -56,6 +60,8 @@ final class Options {
         prefs.edit().putString(KEY_SERVER, server).commit();
     }
     void setUpnp(boolean v) { prefs.edit().putBoolean(KEY_UPNP, v).commit(); }
+    void setFastCores(boolean v) { prefs.edit().putBoolean(KEY_FAST_CORES, v).commit(); }
+    void setShowFps(boolean v) { prefs.edit().putBoolean(KEY_SHOW_FPS, v).commit(); }
 
     void stepOnlineMode(int direction) {
         int i = 0;
@@ -73,6 +79,9 @@ final class Options {
         args.add("--gpu.resolution_scale_y=" + scale());
         args.add("--gpu.xenos.swap_post_effect=" + (fxaa() ? "fxaa" : "none"));
         args.add("--gpu.vsync=" + (vsync() ? "true" : "false"));
+        // Read by src/android_main.cpp, not the game.
+        args.add("--android.fast_cores=" + (fastCores() ? "true" : "false"));
+        args.add("--android.show_fps=" + (showFps() ? "true" : "false"));
         String mode = onlineMode();
         args.add("--online.enabled=" + (mode.equals("off") ? "false" : "true"));
         if (mode.equals("lan")) {

@@ -45,6 +45,8 @@ public class LauncherActivity extends Activity {
     private TextView fxaaRow;
     private TextView vsyncRow;
     private TextView refreshRow;
+    private TextView fastCoresRow;
+    private TextView fpsRow;
     private TextView logRow;
     private TextView onlineRow;
     private TextView serverRow;
@@ -93,6 +95,8 @@ public class LauncherActivity extends Activity {
         fxaaRow = addCycleRow(menu, d -> options.setFxaa(!options.fxaa()));
         vsyncRow = addCycleRow(menu, d -> options.setVsync(!options.vsync()));
         refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
+        fastCoresRow = addCycleRow(menu, d -> options.setFastCores(!options.fastCores()));
+        fpsRow = addCycleRow(menu, d -> options.setShowFps(!options.showFps()));
         access = addRow(menu, "Allow file access", v -> requestAllFiles());
         logRow = addRow(menu, "Show last run log", v -> showLog(true));
 
@@ -169,6 +173,9 @@ public class LauncherActivity extends Activity {
         vsyncRow.setText("VSync:  " + (options.vsync() ? "On" : "Off"));
         refreshRow.setText("Match screen to 60 Hz game:  " + (options.matchRefresh()
                 ? "On (smoother on 90/120/144 Hz screens)" : "Off"));
+        fastCoresRow.setText("Run on fast CPU cores only:  " + (options.fastCores()
+                ? "On (steadier frame rate)" : "Off"));
+        fpsRow.setText("Show FPS:  " + (options.showFps() ? "On" : "Off"));
     }
 
     private void startGame() {

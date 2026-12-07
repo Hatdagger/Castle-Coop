@@ -13,6 +13,7 @@ Status: early. The base game, Title Update #1, the base characters and the 110 D
    ```
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-net-provider.patch
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-perf.patch
    ```
 3. Unpack your game into `assets/`:
    ```
@@ -72,6 +73,10 @@ The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Andr
 4. Put `assets`, `assets_update` and `user` in a folder named `CastleCoop` at the top of the device's internal storage or microSD card. Install the APK and open it; Android asks for "All files access", which the app needs to read that folder. Turn it on, then close and reopen the app. (Alternatively, the three folders can go in `Android/data/io.github.hatdagger.castlecoop/files/`, which needs no permission but is hard to reach without a PC.) If the files are missing, the app shows an error listing where it looked. Extra command line options go in `CastleCoop/args.txt`, one per line.
 
 The APK holds code recompiled from your copy of the game. Keep it to yourself.
+
+### Android performance options
+
+The launcher has "Run on fast CPU cores only" (on by default: keeps the game on the big cores of chips like the Snapdragon 865, so the once-a-frame GPU command thread never lands on a slow core) and "Show FPS" (opens the frame time overlay, F3 on a PC, and logs per-frame GPU work every 120 frames: draws, resolves, render passes, fence waits and the GPU thread's CPU time). Setting `REX_GPU_FRAME_STATS=1` turns that log on for any platform. The Android build targets ARMv8.2 (Snapdragon 845 and newer); set `HOD_ARM64_MARCH=armv8-a` before `scripts/build_android.sh` for older chips.
 
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
 

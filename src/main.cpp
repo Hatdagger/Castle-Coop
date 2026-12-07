@@ -3,6 +3,9 @@
 #include <rex/app/title_app.h>
 #include <rex/path_settings.h>
 #include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
+
+#include <cstdlib>
 
 #include "generated/default/hod_init.h"
 #include "online/hod_online.h"
@@ -36,6 +39,13 @@ class HodApp : public rex::app::TitleApp {
       }
     }
     online_.Start(REX_PATHS().user_root.Get(), profile_name);
+    // CASTLE_SHOW_FPS (set by the Android launcher's "Show FPS" option) opens the frame time
+    // overlay, which F3 toggles on a keyboard.
+    if (const char* fps = std::getenv("CASTLE_SHOW_FPS"); fps && fps[0] == '1') {
+      if (rex::ui::IUISystem* ui = FindUI()) {
+        ui->PostTask([ui] { ui->ShowOverlay("debug", true); });
+      }
+    }
     return {};
   }
 

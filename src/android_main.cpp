@@ -10,11 +10,17 @@
 
 
 #include <dirent.h>
+#include <sched.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 int hod_main(int argc, char** argv);
@@ -42,6 +48,44 @@ std::vector<std::string> SharedCandidates() {
     closedir(d);
   }
   return out;
+}
+
+// Phone and handheld chips mix fast and slow cores (Snapdragon 865: four Cortex-A77, four
+// Cortex-A55). The scheduler moves a thread to a fast core only after it has been busy for a
+// while, so the game's bursty threads (the guest threads and the GPU command thread, which wake
+// once a frame) often run a frame on a slow core and miss the refresh. Keeping the whole process
+// on the fast cores avoids that. Threads inherit the mask, so this runs before any are started.
+// The slowest cluster is left out only when at least four cores remain.
+void PinToFastCores() {
+  std::vector<std::pair<int, long>> cores;  // cpu, max kHz
+  const long n = sysconf(_SC_NPROCESSORS_CONF);
+  for (int cpu = 0; cpu < n && cpu < CPU_SETSIZE; ++cpu) {
+    std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
+                    "/cpufreq/cpuinfo_max_freq");
+    long khz = 0;
+    if (f >> khz && khz > 0) cores.emplace_back(cpu, khz);
+  }
+  if (cores.size() < 2) return;
+  long slowest = cores.front().second;
+  for (auto& c : cores) slowest = std::min(slowest, c.second);
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  int fast = 0;
+  for (auto& c : cores) {
+    if (c.second > slowest) {
+      CPU_SET(c.first, &set);
+      ++fast;
+    }
+  }
+  if (fast < 4) {
+    SDL_Log("Castle Coop: %d fast cores, not pinning", fast);
+    return;
+  }
+  if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+    SDL_Log("Castle Coop: running on the %d fast cores", fast);
+  } else {
+    SDL_Log("Castle Coop: sched_setaffinity failed: %s", strerror(errno));
+  }
 }
 
 }  // namespace
@@ -88,7 +132,23 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char* a
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (!line.empty() && line[0] != '#') args.push_back(line);
   }
-  for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+  bool fast_cores = true;
+  for (int i = 1; i < argc; ++i) {
+    // Launcher-only flag; the game's settings parser does not know it.
+    if (std::strcmp(argv[i], "--android.fast_cores=false") == 0) {
+      fast_cores = false;
+      continue;
+    }
+    if (std::strcmp(argv[i], "--android.fast_cores=true") == 0) continue;
+    if (std::strcmp(argv[i], "--android.show_fps=true") == 0) {
+      setenv("CASTLE_SHOW_FPS", "1", 1);
+      setenv("REX_GPU_FRAME_STATS", "1", 1);  // Per frame GPU work averages in the log.
+      continue;
+    }
+    if (std::strcmp(argv[i], "--android.show_fps=false") == 0) continue;
+    args.emplace_back(argv[i]);
+  }
+  if (fast_cores) PinToFastCores();
 
   std::vector<char*> cargs;
   for (auto& a : args) cargs.push_back(a.data());
