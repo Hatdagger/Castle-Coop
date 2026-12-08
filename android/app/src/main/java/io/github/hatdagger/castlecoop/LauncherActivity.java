@@ -48,6 +48,7 @@ public class LauncherActivity extends Activity {
     private TextView refreshRow;
     private TextView fastCoresRow;
     private TextView fpsRow;
+    private TextView fastSwitchRow;
     private TextView logRow;
     private TextView onlineRow;
     private TextView serverRow;
@@ -97,6 +98,8 @@ public class LauncherActivity extends Activity {
         vsyncRow = addCycleRow(menu, d -> options.setVsync(!options.vsync()));
         refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
         fastCoresRow = addCycleRow(menu, d -> options.setFastCores(!options.fastCores()));
+        fastSwitchRow = addCycleRow(menu,
+                d -> options.setFastBufferSwitch(!options.fastBufferSwitch()));
         fpsRow = addCycleRow(menu, d -> options.setShowFps(!options.showFps()));
         access = addRow(menu, "Allow file access", v -> requestAllFiles());
         logRow = addRow(menu, "Show last run log", v -> showLog(true));
@@ -178,6 +181,8 @@ public class LauncherActivity extends Activity {
         fastCoresRow.setText("Run on fast CPU cores only:  " + (options.fastCores()
                 ? "On (steadier frame rate)" : "Off"));
         fpsRow.setText("Show FPS:  " + (options.showFps() ? "On" : "Off"));
+        fastSwitchRow.setText("Skip color/depth buffer copies:  " + (options.fastBufferSwitch()
+                ? "On (faster; turn off if graphics glitch)" : "Off"));
     }
 
     private void startGame() {

@@ -22,6 +22,15 @@ class HodApp : public rex::app::TitleApp {
     if (auto r = settings.SetText(rex::SettingLayer::kTitle, "kernel.license_mask", "1"); !r) {
       return r;
     }
+    // Harmony of Despair clears or redraws its depth and color buffers after switching EDRAM
+    // between them, so copying color bits into depth (and back) is wasted work: a few full-screen
+    // 4x MSAA draws a frame. Checked in Chapter 1 and the menus.
+    // --gpu.xenos.skip_color_depth_transfers=false turns the copies back on.
+    if (auto r = settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.skip_color_depth_transfers",
+                                  "true");
+        !r) {
+      return r;
+    }
     if (auto r = TitleApp::OnConfigure(settings); !r) return r;
     settings_ = &settings;
     return settings.Register(online_settings_);

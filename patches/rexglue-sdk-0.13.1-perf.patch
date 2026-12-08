@@ -2457,7 +2457,7 @@ index b71d83fb..8191d26e 100644
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
-index fc283ce2..c642160a 100644
+index fc283ce2..279ea68a 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp
 +++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
 @@ -49,6 +49,10 @@ namespace shaders {
@@ -2640,7 +2640,35 @@ index fc283ce2..c642160a 100644
          }
        }
      }
-@@ -5470,6 +5604,90 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -4185,6 +4319,27 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+     resolve_clear_rect.layerCount = 1;
+   }
+ 
++  // Optionally drop transfers between color and depth render targets: a game that clears or fully
++  // redraws after switching never sees their result, and each one is a full-screen draw (several
++  // for stencil) that is costly on mobile GPUs.
++  if (render_target_transfers &&
++      command_processor_.GetXenosSettings().skip_color_depth_transfers.Get()) {
++    for (u32 i = 0; i < render_target_count; ++i) {
++      std::vector<Transfer>& filtered = skipped_kind_transfers_[i];
++      filtered.clear();
++      if (!render_targets[i]) {
++        continue;
++      }
++      bool dest_is_depth = render_targets[i]->GetKey().is_depth;
++      for (const Transfer& transfer : render_target_transfers[i]) {
++        if (!transfer.source || transfer.source->GetKey().is_depth == dest_is_depth) {
++          filtered.push_back(transfer);
++        }
++      }
++    }
++    render_target_transfers = skipped_kind_transfers_.data();
++  }
++
+   // Stores host depth when the only depth destination is also its own host depth source.
+   bool host_depth_store_set_up = false;
+   for (u32 i = 0; i < render_target_count; ++i) {
+@@ -5470,6 +5625,90 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    return pipeline;
  }
  
@@ -2732,13 +2760,15 @@ index fc283ce2..c642160a 100644
                                                 draw_state::ResolveCopyShaderIndex copy_shader,
                                                 bool draw_resolution_scaled) {
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
-index 54a531a1..2c94f5af 100644
+index 54a531a1..83bf5e35 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.h
 +++ b/src/gpu/xenos/vulkan/render_target_cache.h
-@@ -846,6 +846,23 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -846,6 +846,25 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
    /** Compute pipelines copying host render targets to EDRAM. VK_NULL_HANDLE if failed. */
    std::unordered_map<DumpPipelineKey, VkPipeline, DumpPipelineKey::Hasher> dump_pipelines_;
++  // Castle Coop: transfers left after dropping color <-> depth ones (skip_color_depth_transfers).
++  std::array<std::vector<Transfer>, 1 + xenos::kMaxColorRenderTargets> skipped_kind_transfers_;
 +  // Castle Coop: resolve copies that read k_8_8_8_8 host render targets directly (no EDRAM dump).
 +  struct DirectCopySource {
 +    VulkanRenderTarget* primary = nullptr;
@@ -2781,6 +2811,21 @@ index 1a15fc3d..ef485f53 100644
  }
  
  }  // namespace rex::gpu
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+index a07bc2c2..9190c94a 100644
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -101,6 +101,10 @@ class XenosSettings : public SettingOwner {
+               "Use full range for SNORM16 render targets");
+   REX_SETTING(bool, direct_host_resolve, true,
+               "Resolve from host render targets to shared memory when possible");
++  REX_SETTING(bool, skip_color_depth_transfers, false,
++              "Host render targets: do not copy EDRAM contents between color and depth render "
++              "targets when ownership changes (games that clear before use run faster; a game "
++              "that reads color bits back as depth or the other way round breaks)");
+   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+ 
+  protected:
 diff --git a/src/ui/overlay/debug_overlay.cpp b/src/ui/overlay/debug_overlay.cpp
 index 0d71d84e..b52a80b1 100644
 --- a/src/ui/overlay/debug_overlay.cpp

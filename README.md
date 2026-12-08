@@ -80,6 +80,8 @@ The launcher has "Run on fast CPU cores only" (on by default: keeps the game on 
 
 The perf patch also makes resolves (the game copying a finished render target into a texture, 9 to 12 times a frame at 1080p) read the render target directly instead of first dumping it into the emulated EDRAM buffer, for the common cases: 32bpp color targets at resolution scale 1, including the game's 4x MSAA targets resolved as single-sampled. Other resolves take the stock path. `--gpu.xenos.direct_host_resolve=false` turns this off. The shader sources and the script that rebuilds the SPIR-V headers are in [patches/shaders](patches/shaders).
 
+It also adds `gpu.xenos.skip_color_depth_transfers`: when the game switches a piece of EDRAM from a color buffer to a depth buffer (or back), the old contents are not converted into the new buffer. Harmony of Despair does this about three times a frame with full-screen 4x MSAA buffers and clears or redraws them afterwards, so the game turns it on by default (about 20-27% faster in cloud tests, same picture). The Android launcher row "Skip color/depth buffer copies" or `--gpu.xenos.skip_color_depth_transfers=false` turns it off if something looks wrong.
+
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
 
 ## Online co-op (in progress)
