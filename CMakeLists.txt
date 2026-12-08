@@ -65,6 +65,8 @@ if (NOT ANDROID)
     add_executable(castle_splitscreen src/splitscreen/splitscreen.cpp)
     find_package(X11 REQUIRED)
     target_link_libraries(castle_splitscreen PRIVATE X11::X11)
+    # Shipped in one folder with hod and the SDK's libraries.
+    set_target_properties(castle_splitscreen PROPERTIES BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
   endif ()
   target_link_libraries(castle_splitscreen PRIVATE SDL3::SDL3)
 endif ()
