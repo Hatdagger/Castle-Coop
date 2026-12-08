@@ -1,0 +1,198 @@
+diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
+index 5842a9c..bde8752 100644
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -35,6 +35,10 @@ class REX_HID_API InputSettings final : public SettingOwner {
+   REX_SETTING(std::string, drivers, "sdl3", "Input drivers in priority order, comma separated",
+               kInitOnly);
+   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
++  REX_SETTING(i32, pad_slot, -1,
++              "Only the pad in this slot (0-3) feeds user 0 and other pads are ignored, -1 off. "
++              "For several copies of a title on one machine, one pad each",
++              Range{-1, 3}, kInitOnly);
+   REX_SETTING(bool, vibration, true, "Allow vibration");
+   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
+   REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
+diff --git a/src/hid/assignment.cpp b/src/hid/assignment.cpp
+index 9ed5168..7bd3b6b 100644
+--- a/src/hid/assignment.cpp
++++ b/src/hid/assignment.cpp
+@@ -67,10 +67,15 @@ void AssignOrdinals(const std::vector<Device>& previous, std::vector<Device>& se
+ }
+ 
+ std::array<std::vector<DeviceKey>, kMaxUsers> AssignUsers(const std::vector<Device>& devices,
+-                                                          bool shared) {
++                                                          bool shared, i32 pad_slot) {
+   std::array<std::vector<DeviceKey>, kMaxUsers> users;
+   for (const Device& device : devices) {
+-    if (shared || device.synthetic) {
++    if (pad_slot >= 0 && !device.synthetic) {
++      // One copy of several on a machine: only its own pad, as user 0.
++      if (device.ordinal == static_cast<u32>(pad_slot)) {
++        users[0].push_back(device.key);
++      }
++    } else if (shared || device.synthetic) {
+       users[0].push_back(device.key);
+     } else if (device.ordinal < kMaxUsers) {
+       users[device.ordinal].push_back(device.key);
+diff --git a/src/hid/input_internal.h b/src/hid/input_internal.h
+index 40c5ba4..2f5d34f 100644
+--- a/src/hid/input_internal.h
++++ b/src/hid/input_internal.h
+@@ -121,7 +121,7 @@ void AssignOrdinals(const std::vector<Device>& previous, std::vector<Device>& se
+  * @return The devices of each user in list order. Devices without an ordinal go to user 0.
+  */
+ std::array<std::vector<DeviceKey>, kMaxUsers> AssignUsers(const std::vector<Device>& devices,
+-                                                          bool shared);
++                                                          bool shared, i32 pad_slot = -1);
+ 
+ /** Makes the keystrokes of one user from the sequence of pad states it reads. */
+ class KeystrokeSynth {
+@@ -219,6 +219,9 @@ inline constexpr std::array<hid::BindingConfig, kBindCount> kKeyBindDescs = {{
+ }};
+ 
+ /** The keyboard and mouse as a pad, or as a keyboard that sends its keys as keystrokes. */
++/** True when REX_TEST_PAD_FILE drives the keyboard and mouse pad; it then reads with no focus. */
++bool TestPadEnabled();
++
+ class KeyboardMousePad final : public rex::hid::IInputDriver {
+  public:
+   KeyboardMousePad(rex::hid::InputSettings& settings, hid::IBindingSet& bindings,
+diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
+index a67b882..3cf07be 100644
+--- a/src/hid/input_system.cpp
++++ b/src/hid/input_system.cpp
+@@ -182,7 +182,8 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
+     }
+   }
+   devices = std::move(seen);
+-  users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get());
++  users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get(),
++                              owner.GetSettings().pad_slot.Get());
+   UpdateConnectionsLocked(events);
+ }
+ 
+@@ -233,7 +234,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+     if (!state) {
+       continue;
+     }
+-    if (key.source == keyboard_mouse_source && !IsActive()) {
++    if (key.source == keyboard_mouse_source && !IsActive() && !detail::TestPadEnabled()) {
+       *state = rex::hid::PadState{};
+     }
+     active.Observe(user, key, *state);
+@@ -245,7 +246,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+         break;
+       }
+     }
+-    if (ui_blocks.load() == 0 && !(key.source == keyboard_mouse_source && !IsActive())) {
++    if (ui_blocks.load() == 0 && !(key.source == keyboard_mouse_source && !IsActive() && !detail::TestPadEnabled())) {
+       presses[user] |= pressed;
+     }
+     if (!any) {
+diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
+index ac08215..ff2096a 100644
+--- a/src/hid/keyboard_mouse_pad.cpp
++++ b/src/hid/keyboard_mouse_pad.cpp
+@@ -14,6 +14,7 @@
+ #include <ranges>
+ #include <utility>
+ 
++#include <rex/platform/process.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/hid/pad.h>
+ 
+@@ -594,4 +595,12 @@ void KeyboardMousePad::OnFocusLost() {
+   mouse_dy_ = 0.0f;
+ }
+ 
++bool TestPadEnabled() {
++  static const bool enabled = [] {
++    const auto value = rex::platform::GetEnvironmentValue("REX_TEST_PAD_FILE");
++    return value && !value->empty();
++  }();
++  return enabled;
++}
++
+ }  // namespace rex::hid::detail
+diff --git a/src/xam/content_manager.cpp b/src/xam/content_manager.cpp
+index cc47f7a..228b858 100644
+--- a/src/xam/content_manager.cpp
++++ b/src/xam/content_manager.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
+@@ -20,6 +21,7 @@
+ 
+ #include <format>
+ 
++#include <rex/platform/process.h>
+ #include <rex/filesystem/mount.h>
+ #include <rex/filesystem/file_system.h>
+ #include <rex/filesystem/stfs.h>
+@@ -119,6 +121,17 @@ ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& use
+ 
+ ContentManager::~ContentManager() = default;
+ 
++const std::filesystem::path& ContentManager::RootFor(u64 xuid) const {
++  // REX_MARKETPLACE_ROOT points marketplace content (the all-users xuid 0 folder, where DLC lives)
++  // at another user folder, so extra copies of a title on one machine (split screen) can keep
++  // their own saves and still see the DLC that the first copy's folder holds.
++  static const std::filesystem::path shared = [] {
++    const auto env = rex::platform::GetEnvironmentValue("REX_MARKETPLACE_ROOT");
++    return env && !env->empty() ? rex::string::to_path(*env) : std::filesystem::path();
++  }();
++  return xuid == 0 && !shared.empty() ? shared : root_path_;
++}
++
+ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
+                                                          rex::kernel::XContentType content_type,
+                                                          u32 title_id) const {
+@@ -130,7 +143,7 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
+   auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
+ 
+   // Layout is content_root/xuid/title_id/content_type/
+-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, content_type_str);
++  return detail::ResolveChain(RootFor(xuid), xuid_str, title_id_str, content_type_str);
+ }
+ 
+ std::filesystem::path ContentManager::ResolvePackagePath(
+@@ -163,7 +176,7 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
+   std::string final_name = std::string(file_name) + ".header";
+ 
+   // Layout is content_root/xuid/title_id/Headers/content_type/filename.header
+-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, detail::kGameContentHeaderDirName,
++  return detail::ResolveChain(RootFor(xuid), xuid_str, title_id_str, detail::kGameContentHeaderDirName,
+                               content_type_str, final_name);
+ }
+ 
+diff --git a/src/xam/content_manager.h b/src/xam/content_manager.h
+index f871f3d..00abb50 100644
+--- a/src/xam/content_manager.h
++++ b/src/xam/content_manager.h
+@@ -180,6 +180,7 @@ class ContentManager final : public rex::xam::IContentManager {
+   XAMTitle title_;
+   std::atomic<int> device_count_{0};
+   std::filesystem::path root_path_;
++  const std::filesystem::path& RootFor(u64 xuid) const;
+   rex::xam::UserProfile& user_profile_;
+ 
+   mutable rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};
+diff --git a/src/xam/content_package.cpp b/src/xam/content_package.cpp
+index 4f2316c..4f01162 100644
+--- a/src/xam/content_package.cpp
++++ b/src/xam/content_package.cpp
+@@ -384,7 +384,7 @@ std::vector<InstalledPackage> ContentManager::ListInstalledPackages(u32 title_id
+   WaitForInstalls();
+   std::vector<InstalledPackage> result;
+   const std::filesystem::path headers_root =
+-      detail::ResolveChain(root_path_, kInstalledXuidDirName, std::format("{:08X}", title_id),
++      detail::ResolveChain(RootFor(0), kInstalledXuidDirName, std::format("{:08X}", title_id),
+                            detail::kGameContentHeaderDirName);
+   std::error_code list_ec;
+   const std::filesystem::directory_iterator end;
