@@ -14,6 +14,7 @@ Status: early. The base game, Title Update #1, the base characters and the 110 D
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-net-provider.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-perf.patch
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-linux-launcher.patch
    ```
 3. Unpack your game into `assets/`:
    ```
@@ -58,6 +59,16 @@ The Windows build is cross-compiled on Linux with clang 20 against the MSVC runt
    REXSDK_DIR=/path/to/rexglue-sdk scripts/build_windows.sh
    ```
    `out/win-package` then holds `hod.exe` and its DLLs. Copy that folder, `assets`, `assets_update` and `user` to the PC, and run `hod.exe` with the arguments in step 7.
+
+## Linux and Steam Deck app (self-building)
+
+The published Linux app holds no game code. Its controller-driven launcher (`castlecoop`, [src/linux_launcher/launcher.cpp](src/linux_launcher/launcher.cpp)) asks for a player name, finds the player's game packages (home folder, SD card), runs `hod_builder` with the clang/lld and sysroot that ship in its `kit/` folder, and starts the game with the chosen options (online mode, resolution, screen shape, VSync, FPS overlay). Everything works with a controller alone, so it runs in Steam Deck Game Mode as a non-Steam game. The built game, unpacked files, saves and logs go to `~/.local/share/CastleCoop`. Player instructions: [scripts/linux/README.txt](scripts/linux/README.txt).
+
+To make the package (`out/castle-coop-linux-x64-<version>.tar.xz`) on Ubuntu 24.04, build and install the patched SDK with its `linux-amd64` preset (all four patches; the last one turns on SDL's renderer for the launcher), unpack the official [LLVM 21.1.8 Linux X64 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-21.1.8), then:
+```
+REXSDK_DIR=/path/to/rexglue-sdk LLVM_LINUX=/path/to/LLVM-21.1.8-Linux-X64 scripts/package_linux.sh
+```
+It needs glibc 2.38 or newer at run time (SteamOS 3.7+). The kit compiles the game pack with `-march=native`, since it is built on the machine that plays it. For tests without a controller, `CASTLECOOP_TEST_PAD_FILE` drives a virtual SDL gamepad from a file of button names and `CASTLECOOP_SCREENSHOT_FILE` saves the launcher's frame when `<file>.req` appears.
 
 ## Build for Android ARM64
 

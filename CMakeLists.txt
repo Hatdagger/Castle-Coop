@@ -100,3 +100,34 @@ add_executable(hod_builder src/builder/hod_builder.cpp)
 target_compile_features(hod_builder PRIVATE cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(hod_builder PRIVATE Threads::Threads)
+
+# The Linux launcher (Steam Deck): builds the game pack and starts the game, all by controller
+# (src/linux_launcher/launcher.cpp). It needs SDL3 (from the SDK) and Dear ImGui's sources:
+# CASTLE_IMGUI_DIR, else the SDK source tree's copy, else a download of the same version.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+  option(HOD_LINUX_LAUNCHER "Build the Linux launcher (castlecoop)" ON)
+endif ()
+if (HOD_LINUX_LAUNCHER)
+  set(CASTLE_VERSION "0.3.0" CACHE STRING "Version the launcher reports and compares with releases")
+  if (NOT CASTLE_IMGUI_DIR AND REXSDK_DIR AND EXISTS "${REXSDK_DIR}/thirdparty/imgui/imgui.cpp")
+    set(CASTLE_IMGUI_DIR "${REXSDK_DIR}/thirdparty/imgui")
+  endif ()
+  if (NOT CASTLE_IMGUI_DIR)
+    include(FetchContent)
+    FetchContent_Declare(castle_imgui URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.5.tar.gz)
+    FetchContent_MakeAvailable(castle_imgui)
+    set(CASTLE_IMGUI_DIR "${castle_imgui_SOURCE_DIR}")
+  endif ()
+  find_package(SDL3 CONFIG REQUIRED)
+  find_package(CURL REQUIRED)
+  add_executable(castlecoop src/linux_launcher/launcher.cpp
+    ${CASTLE_IMGUI_DIR}/imgui.cpp ${CASTLE_IMGUI_DIR}/imgui_draw.cpp
+    ${CASTLE_IMGUI_DIR}/imgui_tables.cpp ${CASTLE_IMGUI_DIR}/imgui_widgets.cpp
+    ${CASTLE_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
+    ${CASTLE_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+  target_include_directories(castlecoop PRIVATE ${CASTLE_IMGUI_DIR} ${CASTLE_IMGUI_DIR}/backends)
+  target_compile_definitions(castlecoop PRIVATE CASTLE_VERSION="${CASTLE_VERSION}")
+  target_link_libraries(castlecoop PRIVATE SDL3::SDL3 CURL::libcurl)
+  set_target_properties(castlecoop PROPERTIES BUILD_RPATH "\$ORIGIN:\$ORIGIN/../lib"
+    INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../lib")
+endif ()

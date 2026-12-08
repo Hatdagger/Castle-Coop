@@ -1,0 +1,5 @@
+#!/bin/sh
+# Castle Coop: opens the launcher (build the game, options, start). Add this file to Steam as a
+# non-Steam game to play in Game Mode.
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec "$here/bin/castlecoop" "$@"
