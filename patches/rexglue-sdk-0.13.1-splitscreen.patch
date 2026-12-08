@@ -13,6 +13,75 @@ index 5842a9c..bde8752 100644
    REX_SETTING(bool, vibration, true, "Allow vibration");
    REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
    REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+index 155e834..e79a66a 100644
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include <format>
+ 
++#include <rex/platform/process.h>
+ #include <rex/bit.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+@@ -925,8 +926,8 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+       REX_PERF_SET("fps", freq / (now - last_frame_tick));
+       // REX_SWAP_RATE_LOG=1: guest swaps per second, every 2 s, for any graphics driver.
+       static const bool log_rate = [] {
+-        const char* v = std::getenv("REX_SWAP_RATE_LOG");
+-        return v && v[0] == '1';
++        const auto v = rex::platform::GetEnvironmentValue("REX_SWAP_RATE_LOG");
++        return v && v->starts_with('1');
+       }();
+       static u64 window_start = now, window_swaps = 0;
+       if (log_rate && ++window_swaps && now - window_start >= 2 * freq) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 8191d26..d2fdb99 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -30,6 +30,11 @@
+ #include <SPIRV/GlslangToSpv.h>
+ #include <glslang/Public/ShaderLang.h>
+ #include <glslang/build_info.h>
++#include <rex/platform.h>
++#include <rex/platform/process.h>
++#if REX_PLATFORM_WIN32
++#include <windows.h>
++#endif
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
+ #include <rex/bit.h>
+@@ -64,8 +69,8 @@ namespace rex::gpu::vulkan {
+ // and the CPU time of the command processor thread. For finding bottlenecks on devices.
+ namespace frame_stats {
+ const bool kEnabled = [] {
+-  const char* v = std::getenv("REX_GPU_FRAME_STATS");
+-  return v && v[0] == '1';
++  const auto v = platform::GetEnvironmentValue("REX_GPU_FRAME_STATS");
++  return v && v->starts_with('1');
+ }();
+ u64 draws, copies, render_passes, submissions, fence_wait_ns, present_ns, frames;
+ u64 last_wall_ns, last_cpu_ns;
+@@ -79,9 +84,18 @@ inline void Publish(const char* name, i64 value) {
+   if (auto id = platform::FindCounter(name)) platform::SetCounter(*id, value);
+ }
+ inline u64 ThreadCpuNs() {
++#if REX_PLATFORM_WIN32
++  FILETIME created, exited, kernel, user;
++  if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
++  auto ns = [](const FILETIME& t) {
++    return ((static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 100ull;
++  };
++  return ns(kernel) + ns(user);
++#else
+   timespec ts{};
+   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+   return static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
++#endif
+ }
+ }  // namespace frame_stats
+ 
 diff --git a/src/hid/assignment.cpp b/src/hid/assignment.cpp
 index 9ed5168..7bd3b6b 100644
 --- a/src/hid/assignment.cpp
@@ -91,35 +160,32 @@ index a67b882..3cf07be 100644
      }
      if (!any) {
 diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
-index ac08215..b3572f7 100644
+index ac08215..ff2096a 100644
 --- a/src/hid/keyboard_mouse_pad.cpp
 +++ b/src/hid/keyboard_mouse_pad.cpp
-@@ -594,4 +594,23 @@ void KeyboardMousePad::OnFocusLost() {
+@@ -14,6 +14,7 @@
+ #include <ranges>
+ #include <utility>
+ 
++#include <rex/platform/process.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/hid/pad.h>
+ 
+@@ -594,4 +595,12 @@ void KeyboardMousePad::OnFocusLost() {
    mouse_dy_ = 0.0f;
  }
  
 +bool TestPadEnabled() {
 +  static const bool enabled = [] {
-+#if defined(_WIN32)
-+    char* value = nullptr;
-+    size_t size = 0;
-+    bool set = false;
-+    if (_dupenv_s(&value, &size, "REX_TEST_PAD_FILE") == 0 && value) {
-+      set = value[0] != 0;
-+    }
-+    std::free(value);
-+    return set;
-+#else
-+    const char* value = std::getenv("REX_TEST_PAD_FILE");
-+    return value && value[0];
-+#endif
++    const auto value = rex::platform::GetEnvironmentValue("REX_TEST_PAD_FILE");
++    return value && !value->empty();
 +  }();
 +  return enabled;
 +}
 +
  }  // namespace rex::hid::detail
 diff --git a/src/xam/content_manager.cpp b/src/xam/content_manager.cpp
-index cc47f7a..ed5bc22 100644
+index cc47f7a..228b858 100644
 --- a/src/xam/content_manager.cpp
 +++ b/src/xam/content_manager.cpp
 @@ -9,6 +9,7 @@
@@ -130,7 +196,15 @@ index cc47f7a..ed5bc22 100644
  #include <algorithm>
  #include <array>
  #include <cstring>
-@@ -119,6 +120,17 @@ ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& use
+@@ -20,6 +21,7 @@
+ 
+ #include <format>
+ 
++#include <rex/platform/process.h>
+ #include <rex/filesystem/mount.h>
+ #include <rex/filesystem/file_system.h>
+ #include <rex/filesystem/stfs.h>
+@@ -119,6 +121,17 @@ ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& use
  
  ContentManager::~ContentManager() = default;
  
@@ -139,8 +213,8 @@ index cc47f7a..ed5bc22 100644
 +  // at another user folder, so extra copies of a title on one machine (split screen) can keep
 +  // their own saves and still see the DLC that the first copy's folder holds.
 +  static const std::filesystem::path shared = [] {
-+    const char* env = std::getenv("REX_MARKETPLACE_ROOT");
-+    return env && env[0] ? std::filesystem::path(env) : std::filesystem::path();
++    const auto env = rex::platform::GetEnvironmentValue("REX_MARKETPLACE_ROOT");
++    return env && !env->empty() ? rex::string::to_path(*env) : std::filesystem::path();
 +  }();
 +  return xuid == 0 && !shared.empty() ? shared : root_path_;
 +}
@@ -148,7 +222,7 @@ index cc47f7a..ed5bc22 100644
  std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
                                                           rex::kernel::XContentType content_type,
                                                           u32 title_id) const {
-@@ -130,7 +142,7 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
+@@ -130,7 +143,7 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
    auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
  
    // Layout is content_root/xuid/title_id/content_type/
@@ -157,7 +231,7 @@ index cc47f7a..ed5bc22 100644
  }
  
  std::filesystem::path ContentManager::ResolvePackagePath(
-@@ -163,7 +175,7 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
+@@ -163,7 +176,7 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
    std::string final_name = std::string(file_name) + ".header";
  
    // Layout is content_root/xuid/title_id/Headers/content_type/filename.header
