@@ -4,7 +4,7 @@ An unofficial static recompilation of **Castlevania: Harmony of Despair** (Xbox 
 
 **No game code or data is in this repository.** You need your own copy of the game (and optionally its Title Update and DLC). The build recompiles your copy on your machine.
 
-Status: early. The base game, Title Update #1 and the six base characters recompile to C++ and build on Linux x64, and the build boots to the title screen ("Press the START button"). Nothing past the title screen has been tested yet, and DLC is not wired in.
+Status: early. The base game, Title Update #1, the base characters and the 110 DLC code modules (characters, enemies, attacks) recompile to C++ and build on Linux x64, Windows x64 and Android ARM64. On Linux the game gets through the menus and into a stage, and the DLC characters show up in character select. Testing so far is in the cloud with a software GPU; Windows and Android still need testing on hardware.
 
 ## Build (Linux)
 
@@ -15,16 +15,62 @@ Status: early. The base game, Title Update #1 and the six base characters recomp
    scripts/setup_assets.sh /path/to/your/content-folder
    ```
    The folder is laid out like an Xbox 360 content folder: `58410A7A/000D0000/<base package>`, optionally `58410A7A/00000002/<DLC>` and `Cache/TU_*` (Title Update #1).
-4. Configure and build:
+4. Add the DLC code modules to the manifest (skip this if you have no DLC):
+   ```
+   python3 scripts/gen_dlc_modules.py
+   ```
+5. Give every module its own function table range (the defaults overlap the character DLLs, and stages fail to load):
+   ```
+   rexglue codegen hod_manifest.toml
+   python3 scripts/assign_function_tables.py
+   ```
+   Rerun both after `gen_dlc_modules.py`. The build runs codegen again with the new ranges.
+6. Configure and build:
    ```
    cmake --preset linux-amd64
    cmake --build --preset linux-amd64-release
    ```
-5. Run:
+7. Run:
    ```
-   ./out/build/linux-amd64/Release/hod --title.game_root=assets --title.update_root=assets_update
+   ./out/build/linux-amd64/Release/hod --title.game_root=assets --title.update_root=assets_update --app.user_root=user
    ```
+   `--app.user_root=user` points the game at the DLC packages that the setup script copied there.
    Without `--title.update_root` the game crashes early, because it reads data from `update:`.
+   DLC packages can stay as the package files from the console (`user/0000000000000000/58410A7A/00000002/<package>`); they do not need extracting.
+
+### Testing without a screen
+
+`scripts/cloud_test.sh` runs the Linux build under Xvfb with Mesa's software Vulkan and plays a script of controller presses (see the comments at the top of the script). It is slow (a stage takes about four minutes to load), but it gets into gameplay.
+
+## Build for Windows x64 (cross-compiled from Linux)
+
+The Windows build is cross-compiled on Linux with clang 20 against the MSVC runtime and Windows SDK that [xwin](https://github.com/Jake-Shadle/xwin) downloads. Running xwin means you accept Microsoft's license for those files.
+
+1. Do steps 1 to 5 above. Keep the SDK source tree, and apply this repository's patches to it:
+   ```
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
+   ```
+   Among other things, the patch lets a cross build run codegen with the host `rexglue` (`REXGLUE_CODEGEN_TOOL`).
+2. Build:
+   ```
+   REXSDK_DIR=/path/to/rexglue-sdk scripts/build_windows.sh
+   ```
+   `out/win-package` then holds `hod.exe` and its DLLs. Copy that folder, `assets`, `assets_update` and `user` to the PC, and run `hod.exe` with the arguments in step 7.
+
+## Build for Android ARM64
+
+The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Android 10 or newer, Vulkan 1.1). It is an SDL3 app that wraps the same native build.
+
+1. Do steps 1 to 5 above, with the SDK patch applied as in the Windows section.
+2. Install the Android NDK r29, the Android SDK (platform 35 and build tools), Java 17 and Gradle 8.13 or newer.
+3. Build:
+   ```
+   REXSDK_DIR=/path/to/rexglue-sdk ANDROID_NDK=/path/to/android-ndk-r29 ANDROID_HOME=/path/to/android-sdk scripts/build_android.sh
+   ```
+   The APK is `out/castle-coop-arm64.apk`.
+4. Put `assets`, `assets_update` and `user` in a folder named `CastleCoop` at the top of the device's internal storage or microSD card. Install the APK and open it; Android asks for "All files access", which the app needs to read that folder. Turn it on, then close and reopen the app. (Alternatively, the three folders can go in `Android/data/io.github.hatdagger.castlecoop/files/`, which needs no permission but is hard to reach without a PC.) If the files are missing, the app shows an error listing where it looked. Extra command line options go in `CastleCoop/args.txt`, one per line.
+
+The APK holds code recompiled from your copy of the game. Keep it to yourself.
 
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
 

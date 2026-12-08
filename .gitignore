@@ -1,6 +1,6 @@
 # Game data: never commit. Bring your own copy (scripts/setup_assets.sh).
 /assets/
-/assets_dlc/
+/user/
 /assets_update/
 *.7z
 *.xex
@@ -11,3 +11,9 @@
 /generated/
 /out/
 /artifacts/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+# Microsoft CRT/SDK download cache from xwin (licensed; never commit)
+/.xwin-cache/

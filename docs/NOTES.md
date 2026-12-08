@@ -17,3 +17,10 @@
 - The game reads data through `update:`, so `--title.update_root` must point at the unpacked Title Update. Without it, it segfaults early.
 - The title logo shows the Japanese variant. Check the system language setting later.
 - Failed opens of `*_uv.uvb` and `*_idx.dds` under `data/opd` look like optional-file probes, not errors.
+
+## DLC modules (2026-12-06)
+
+- `scripts/setup_assets.sh` unpacks each DLC package to `assets/dlc/<id>/` (codegen needs the DLLs inside the game root) and copies the packages to `user/0000000000000000/58410A7A/00000002/`, where XAM looks for marketplace content.
+- `scripts/gen_dlc_modules.py` writes one `[[modules]]` entry per DLC DLL, 110 in all, with `guest_path` set to the path inside the package (such as `dll/enemy/DLL_FCbat.dll`). The game loads them from the drive it mounts for the package, and ReXGlue drops the drive name when it matches a loaded XEX to a recompiled module.
+- All 116 modules (6 base + 110 DLC) recompile with no analysis errors and build. The game still boots to the title screen with all of them registered. Loading them in play is untested.
+- Four boss DLLs share the base address 0x8BF00000. They load one at a time, so this should be fine, but watch for it if two are ever loaded together.

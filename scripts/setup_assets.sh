@@ -14,7 +14,8 @@ set -euo pipefail
 src="${1:?usage: $0 <content-dir>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 assets="$root/assets"
-dlc_out="$root/assets_dlc"
+dlc_out="$assets/dlc"
+content="$root/user/0000000000000000/58410A7A/00000002"
 update="$root/assets_update"
 
 command -v rexglue >/dev/null || { echo "rexglue not on PATH" >&2; exit 1; }
@@ -40,13 +41,17 @@ else
   echo "!! no title update found; the build expects TU1 (default.xexp)" >&2
 fi
 
-# DLC: each package unpacks into its own folder. Many carry code DLLs
-# (characters, enemies, shots) that will need their own [[modules]] entries.
-rm -rf "$dlc_out"
-for pkg in $(find "$src" -path '*58410A7A/00000002/*' -type f); do
+# DLC: each package unpacks to assets/dlc/<id>/ so codegen can recompile its
+# code DLLs (scripts/gen_dlc_modules.py adds them to the manifest). The
+# packages themselves are copied to the user content folder, where the game
+# finds and mounts them at runtime (run with --app.user_root=user).
+rm -rf "$dlc_out" "$content"
+mkdir -p "$content"
+while IFS= read -r -d '' pkg; do
   name=$(basename "$pkg" | cut -c1-8)
   echo "== dlc: $name"
-  rexglue vfs dump "$pkg" "$dlc_out/$name" >/dev/null
-done
+  rexglue vfs dump "$pkg" "$dlc_out/$name" >/dev/null 2>&1
+  cp "$pkg" "$content/"
+done < <(find "$src" -path '*58410A7A/00000002/*' -type f -print0)
 
 echo "Done. Game root: $assets"
