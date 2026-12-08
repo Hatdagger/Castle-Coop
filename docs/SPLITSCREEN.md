@@ -59,9 +59,6 @@ USB ports or reconnect them in player order.
   - `hid.pad_slot`: only the pad in that slot feeds user 0, other pads are ignored.
   - `REX_MARKETPLACE_ROOT`: where XAM looks for marketplace content (the all-users DLC folder),
     so players 2 to 4 keep their own saves and still have the DLC.
-  - Windows build fixes for the perf patch: environment reads through
-    `platform::GetEnvironmentValue` (MSVC's `getenv` is deprecated, and the SDK builds with
-    `-Werror`) and the frame stats thread CPU time through `GetThreadTimes`.
 - `hid.sdl.background_events=true` (an existing setting) lets every copy read its pad while
   another copy has the focus.
 
