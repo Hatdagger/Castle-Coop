@@ -629,7 +629,9 @@ void Export(const Options& o) {
     const fs::path from = o.work / name;
     const fs::path to = o.export_dir / name;
     if (!fs::is_directory(from)) Fail("nothing to export: " + from.string() + " is missing");
-    fs::remove_all(to, ec);
+    // user/ also holds the player's saves when the export goes straight to the game folder
+    // (Linux launcher), so it is only added to, never cleared.
+    if (std::strcmp(name, "user") != 0) fs::remove_all(to, ec);
     fs::create_directories(to, ec);
     fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     if (ec) Fail("copying " + from.string() + " to " + to.string() + " failed: " + ec.message());

@@ -15,7 +15,8 @@ rexglue_bin="$(command -v rexglue)" || { echo "host rexglue not on PATH" >&2; ex
 cmake -S "$root" -B "$root/out/android" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
-  -DREXSDK_DIR="$REXSDK_DIR" -DREXGLUE_CODEGEN_TOOL="$rexglue_bin"
+  -DREXSDK_DIR="$REXSDK_DIR" -DREXGLUE_CODEGEN_TOOL="$rexglue_bin" \
+  -DREXGLUE_ARM64_MARCH="${HOD_ARM64_MARCH:-armv8.2-a+rcpc+dotprod}" -DREXGLUE_ARM64_MTUNE=cortex-a76
 ninja -C "$root/out/android" hod
 
 # Every shared library the build made, plus the C++ runtime, goes into the APK.

@@ -1,0 +1,161 @@
+/**
+ * Castle Coop / ReXGlue: direct resolve for the host render target path.
+ *
+ * Same as resolve_fast_32bpp_1x2xmsaa / resolve_fast_32bpp_4xmsaa (Xenia, BSD license), but the
+ * EDRAM dwords are read straight from the host render target instead of from the EDRAM buffer
+ * that a dump pass would have filled first. Only for k_8_8_8_8 color render targets whose EDRAM
+ * base and pitch are the resolve's (the C++ side checks), at resolution scale 1.
+ * XE_DIRECT_4XMSAA selects the 4x MSAA resolve; XE_DIRECT_SRC_4X says the render target is 4x MSAA
+ * (it defaults to the resolve's, but games also resolve 4x targets as 1x to get at the samples).
+ * XE_DIRECT_SPLIT adds a second, single-sampled render target for the EDRAM rows from a given row
+ * on (a smaller target drawn over the bottom of the first one).
+ */
+
+#ifndef XE_DIRECT_SRC_4X
+  #define XE_DIRECT_SRC_4X XE_DIRECT_4XMSAA
+#endif
+#ifndef XE_DIRECT_SPLIT
+  #define XE_DIRECT_SPLIT 0
+#endif
+#if XE_DIRECT_SPLIT
+  #define XE_RESOLVE_DIRECT_SPLIT
+#endif
+#include "endian.xesli"
+#include "resolve.xesli"
+
+byte_buffer_align16_wo_declare_xe(xe_resolve_dest, set=1, binding=0, u0, space0)
+#if XE_DIRECT_SRC_4X
+layout(set=0, binding=0) uniform texture2DMS xe_direct_source;
+#else
+layout(set=0, binding=0) uniform texture2D xe_direct_source;
+#endif
+#if XE_DIRECT_SPLIT
+// Single-sampled render target owning the EDRAM rows from xe_resolve_direct_split_row on.
+layout(set=2, binding=0) uniform texture2D xe_direct_source_split;
+#endif
+
+// One EDRAM dword (a 32bpp sample) at a byte address, read from the render target the way the
+// dump pass would have stored it.
+uint XeDirectLoadDword(XeResolveInfo resolve_info, uint address_bytes) {
+  uint sample_address = address_bytes >> 2u;
+  uint tile = sample_address / 1280u;
+  uint within = sample_address - tile * 1280u;
+  uint tile_sample_y = within / 80u;
+  uint tile_sample_x = within - tile_sample_y * 80u;
+  uint source_tile = (tile + 2048u - resolve_info.edram_base_tiles) & 2047u;
+  uint tile_y = source_tile / resolve_info.edram_pitch_tiles;
+  uint tile_x = source_tile - tile_y * resolve_info.edram_pitch_tiles;
+  uint sample_x = tile_x * 80u + tile_sample_x;
+  uint sample_y = tile_y * 16u + tile_sample_y;
+  vec4 color;
+#if XE_DIRECT_SPLIT
+  if (tile_y >= push_const_xe(xe_resolve_direct_split_row)) {
+    color = texelFetch(xe_direct_source_split, ivec2(int(sample_x), int(sample_y)), 0);
+  } else
+#endif
+  {
+#if XE_DIRECT_SRC_4X
+    color = texelFetch(xe_direct_source, ivec2(int(sample_x >> 1u), int(sample_y >> 1u)),
+                       int((sample_x & 1u) | ((sample_y & 1u) << 1u)));
+#else
+    color = texelFetch(xe_direct_source, ivec2(int(sample_x), int(sample_y)), 0);
+#endif
+  }
+  uvec4 bytes = uvec4(color * 255.0 + 0.5);
+  return bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);
+}
+
+uvec4 XeDirectLoad16(XeResolveInfo resolve_info, uint address_bytes) {
+  return uvec4(XeDirectLoadDword(resolve_info, address_bytes),
+               XeDirectLoadDword(resolve_info, address_bytes + 4u),
+               XeDirectLoadDword(resolve_info, address_bytes + 8u),
+               XeDirectLoadDword(resolve_info, address_bytes + 12u));
+}
+
+uvec2 XeDirectLoad16XZ(XeResolveInfo resolve_info, uint address_bytes) {
+  return uvec2(XeDirectLoadDword(resolve_info, address_bytes),
+               XeDirectLoadDword(resolve_info, address_bytes + 8u));
+}
+
+uvec2 XeDirectLoad16YW(XeResolveInfo resolve_info, uint address_bytes) {
+  return uvec2(XeDirectLoadDword(resolve_info, address_bytes + 4u),
+               XeDirectLoadDword(resolve_info, address_bytes + 12u));
+}
+
+#define LOCAL_SIZE_X_XE 8
+#define LOCAL_SIZE_Y_XE 8
+#define LOCAL_SIZE_Z_XE 1
+entry_bindings_begin_compute_xe
+  XE_RESOLVE_PUSH_CONST_BINDING
+  entry_binding_next_xe
+  byte_buffer_wo_binding_xe(xe_resolve_dest, buffer(1))
+entry_bindings_end_inputs_begin_compute_xe
+  entry_in_global_thread_id_xe
+entry_inputs_end_code_begin_compute_xe
+{
+  // 1 thread = 8 host pixels.
+  XeResolveInfo resolve_info = XeResolveGetInfo(pass_push_consts_xe);
+  dont_flatten_xe
+  if (in_global_thread_id_xe.x >= resolve_info.width_div_8_scaled) {
+    return;
+  }
+  uint2_xe pixel_index = in_global_thread_id_xe.xy << uint2_xe(3u, 0u);
+#if XE_DIRECT_4XMSAA
+  uint source_address = XeEdramOffsetBytes(
+      uint2_xe(pixel_index.x,
+               max(pixel_index.y,
+                   resolve_info.half_pixel_offset_fill_source.y)) +
+          resolve_info.edram_offset_scaled,
+      resolve_info.edram_base_tiles, true, resolve_info.edram_pitch_tiles,
+      kXenosMsaaSamples_4X, resolve_info.edram_is_depth, 0u,
+      XeResolveFirstSampleIndex(resolve_info.sample_select),
+      resolve_info.resolution_scale);
+  uint4_xe pixels_0123, pixels_4567;
+  dont_flatten_xe
+  if (resolve_info.sample_select != kXenosCopySampleSelect_2 &&
+      resolve_info.sample_select != kXenosCopySampleSelect_3) {
+    pixels_0123.xy = XeDirectLoad16XZ(resolve_info, source_address);
+    pixels_0123.zw = XeDirectLoad16XZ(resolve_info, source_address + 0x10u);
+    pixels_4567.xy = XeDirectLoad16XZ(resolve_info, source_address + 0x20u);
+    pixels_4567.zw = XeDirectLoad16XZ(resolve_info, source_address + 0x30u);
+  } else {
+    pixels_0123.xy = XeDirectLoad16YW(resolve_info, source_address);
+    pixels_0123.zw = XeDirectLoad16YW(resolve_info, source_address + 0x10u);
+    pixels_4567.xy = XeDirectLoad16YW(resolve_info, source_address + 0x20u);
+    pixels_4567.zw = XeDirectLoad16YW(resolve_info, source_address + 0x30u);
+  }
+#else
+  uint source_address = XeEdramOffsetBytes(
+      uint2_xe(pixel_index.x,
+               max(pixel_index.y,
+                   resolve_info.half_pixel_offset_fill_source.y)) +
+          resolve_info.edram_offset_scaled,
+      resolve_info.edram_base_tiles, true, resolve_info.edram_pitch_tiles,
+      resolve_info.edram_msaa_samples, resolve_info.edram_is_depth, 0u,
+      XeResolveFirstSampleIndex(resolve_info.sample_select),
+      resolve_info.resolution_scale);
+  uint4_xe pixels_0123 = XeDirectLoad16(resolve_info, source_address);
+  uint4_xe pixels_4567 = XeDirectLoad16(resolve_info, source_address + 16u);
+#endif
+  dont_flatten_xe
+  if (pixel_index.x == 0u &&
+      resolve_info.half_pixel_offset_fill_source.x != 0u) {
+    if (resolve_info.half_pixel_offset_fill_source.x >= 2u) {
+      if (resolve_info.half_pixel_offset_fill_source.x >= 3u) {
+        pixels_0123.z = pixels_0123.w;
+      }
+      pixels_0123.y = pixels_0123.z;
+    }
+    pixels_0123.x = pixels_0123.y;
+  }
+  XeResolveSwap8PixelsRedBlue32bpp(resolve_info, pixels_0123, pixels_4567);
+  uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 2u);
+  byte_buffer_align16_store16_xe(
+      xe_resolve_dest, dest_address,
+      XeEndianSwap32(pixels_0123, resolve_info.dest_endian_128));
+  dest_address += XeResolveLocalXAddressXor(4u, 2u);
+  byte_buffer_align16_store16_xe(
+      xe_resolve_dest, dest_address,
+      XeEndianSwap32(pixels_4567, resolve_info.dest_endian_128));
+}
+entry_code_end_compute_xe
