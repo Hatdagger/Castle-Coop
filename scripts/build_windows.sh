@@ -22,10 +22,14 @@ fi
 cmake -S "$root" -B "$root/out/win" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$root/cmake/toolchain-win-amd64-xwin.cmake" -DXWIN_DIR="$XWIN_DIR" \
   -DREXSDK_DIR="$REXSDK_DIR" -DREXGLUE_CODEGEN_TOOL="$rexglue_bin"
-ninja -C "$root/out/win" hod
+ninja -C "$root/out/win" hod castle_splitscreen
 
 pkg="$root/out/win-package"
 rm -rf "$pkg" && mkdir -p "$pkg"
-cp "$root/out/win/hod.exe" "$pkg/"
+cp "$root/out/win/hod.exe" "$root/out/win/castle_splitscreen.exe" "$pkg/"
 find "$root/out/win" "$REXSDK_DIR/out/win-amd64" -maxdepth 1 -name '*.dll' -exec cp {} "$pkg/" \; 2>/dev/null || true
+# Local co-op on one screen (docs/SPLITSCREEN.md).
+printf '%s\r\n' '@echo off' 'cd /d "%~dp0"' \
+  'castle_splitscreen.exe --players=2 --title.game_root=assets --title.update_root=assets_update --app.user_root=user %*' \
+  > "$pkg/start-splitscreen.bat"
 echo "Windows build: $pkg"
