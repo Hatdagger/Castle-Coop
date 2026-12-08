@@ -2,6 +2,7 @@ package io.github.hatdagger.castlecoop;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.media.MediaScannerConnection;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -45,6 +46,9 @@ public class LauncherActivity extends Activity {
     private TextView fxaaRow;
     private TextView vsyncRow;
     private TextView refreshRow;
+    private TextView fastCoresRow;
+    private TextView fpsRow;
+    private TextView fastSwitchRow;
     private TextView logRow;
     private TextView onlineRow;
     private TextView serverRow;
@@ -103,6 +107,10 @@ public class LauncherActivity extends Activity {
         fxaaRow = addCycleRow(menu, d -> options.setFxaa(!options.fxaa()));
         vsyncRow = addCycleRow(menu, d -> options.setVsync(!options.vsync()));
         refreshRow = addCycleRow(menu, d -> options.setMatchRefresh(!options.matchRefresh()));
+        fastCoresRow = addCycleRow(menu, d -> options.setFastCores(!options.fastCores()));
+        fastSwitchRow = addCycleRow(menu,
+                d -> options.setFastBufferSwitch(!options.fastBufferSwitch()));
+        fpsRow = addCycleRow(menu, d -> options.setShowFps(!options.showFps()));
         access = addRow(menu, "Allow file access", v -> requestAllFiles());
         logRow = addRow(menu, "Show last run log", v -> showLog(true));
         buildErrorRow = addRow(menu, "Show build error", v -> showBuildError());
@@ -190,12 +198,18 @@ public class LauncherActivity extends Activity {
         upnpRow.setText("Open router port automatically (UPnP):  " + (options.upnp() ? "On" : "Off"));
         upnpRow.setVisibility(mode.equals("off") || mode.equals("lan") ? View.GONE : View.VISIBLE);
         nameRow.setText("Player name:  " + options.name());
+        // The game draws at 1920x1080 itself; the scale multiplies that.
         scaleRow.setText("Render resolution:  " + (options.scale() == 1
-                ? "720p (fastest)" : "1440p (sharper, needs a strong GPU)"));
+                ? "Native 1080p (fastest)" : "2x, 2160p (very heavy, PC-class GPU)"));
         fxaaRow.setText("Smooth edges (FXAA):  " + (options.fxaa() ? "On" : "Off"));
         vsyncRow.setText("VSync:  " + (options.vsync() ? "On" : "Off"));
         refreshRow.setText("Match screen to 60 Hz game:  " + (options.matchRefresh()
                 ? "On (smoother on 90/120/144 Hz screens)" : "Off"));
+        fastCoresRow.setText("Run on fast CPU cores only:  " + (options.fastCores()
+                ? "On (steadier frame rate)" : "Off"));
+        fpsRow.setText("Show FPS:  " + (options.showFps() ? "On" : "Off"));
+        fastSwitchRow.setText("Skip color/depth buffer copies:  " + (options.fastBufferSwitch()
+                ? "On (faster; turn off if graphics glitch)" : "Off"));
     }
 
     private static String stageLabel(String stage) {
@@ -525,9 +539,14 @@ public class LauncherActivity extends Activity {
             File dir = logDir();
             if (dir == null) return;
             dir.mkdirs();
-            try (FileOutputStream out = new FileOutputStream(new File(dir, LAST_LOG))) {
+            File file = new File(dir, LAST_LOG);
+            try (FileOutputStream out = new FileOutputStream(file)) {
                 out.write(sb.toString().getBytes("UTF-8"));
+                out.getFD().sync();
             }
+            // Other apps (file pickers, chat apps) read shared storage through the media index,
+            // which keeps an old size, even 0, until the file is scanned again.
+            MediaScannerConnection.scanFile(this, new String[] {file.getPath()}, null, null);
         } catch (Exception ignored) {
         }
     }

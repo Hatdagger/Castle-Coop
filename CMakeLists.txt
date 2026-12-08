@@ -24,6 +24,17 @@ if (HOD_APP_ONLY)
   set(HOD_SPLIT_GAME ON)
 endif ()
 
+if (ANDROID)
+  # The NDK turns on stack canaries for every function with a local array or address-taken local,
+  # which is most recompiled functions. They cost a load and a compare per call, so leave them out
+  # of this project's code (the SDK above keeps them).
+  add_compile_options(-fno-stack-protector)
+endif ()
+
+# Online play: the castle_net engine (no SDK dependency) and the SDK net provider. Both belong to
+# the app: they use no recompiled code.
+add_subdirectory(src/online online)
+
 if (NOT HOD_APP_ONLY)
   if (HOD_SPLIT_GAME)
     # The DLC modules belong to the game pack, so building the app never needs them.
@@ -49,6 +60,11 @@ else ()
   add_executable(hod src/main.cpp)
 endif ()
 
+# The net provider runs in the app, whether or not the game code is split off.
+target_sources(hod PRIVATE src/online/hod_online.cpp)
+target_include_directories(hod PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(hod PRIVATE castle_net)
+
 if (HOD_SPLIT_GAME)
   if (NOT HOD_APP_ONLY)
     add_library(hod_game SHARED src/game_entry.cpp)
@@ -65,6 +81,14 @@ if (HOD_SPLIT_GAME)
 else ()
   rexglue_setup_target(hod)
   target_link_libraries(hod PRIVATE hod_common)
+endif ()
+
+# Two net providers against a running lobby, with faked guest memory (docs/ONLINE.md). Linux only.
+option(CASTLE_ONLINE_TESTS "Build hod_online_test" OFF)
+if (CASTLE_ONLINE_TESTS)
+  add_executable(hod_online_test src/online/tools/hod_online_test.cpp src/online/hod_online.cpp)
+  target_include_directories(hod_online_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(hod_online_test PRIVATE castle_net rex::sdk)
 endif ()
 if (ANDROID)
   target_link_libraries(hod PRIVATE SDL3::SDL3-shared android log)

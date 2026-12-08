@@ -46,7 +46,8 @@ PLATFORMS = {
     "android-arm64": {
         "cxx": "{BIN}/libclang.so --driver-mode=g++ --target=aarch64-none-linux-android29 "
                "--sysroot={KIT}/sysroot -resource-dir={KIT}/clang",
-        "arch": "-DANDROID -funwind-tables -fstack-protector-strong -D_FORTIFY_SOURCE=2 -march=armv8-a",
+        "arch": "-DANDROID -funwind-tables -fno-stack-protector -D_FORTIFY_SOURCE=2 "
+                "-march=armv8.2-a+rcpc+dotprod -mtune=cortex-a76",
         "ld": "{BIN}/libclang.so --driver-mode=g++ --target=aarch64-none-linux-android29 "
               "--sysroot={KIT}/sysroot -resource-dir={KIT}/clang --ld-path={BIN}/liblld.so -fPIC -O3 -shared "
               "-Wl,--build-id=sha1 -Wl,--no-rosegment -Wl,--no-undefined -Wl,--gc-sections",

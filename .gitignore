@@ -18,3 +18,6 @@
 # Microsoft CRT/SDK download cache from xwin (licensed; never commit)
 /.xwin-cache/
 __pycache__/
+online/lobby/node_modules/
+online/lobby/.wrangler/
+
