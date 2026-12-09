@@ -23,11 +23,12 @@ cmake -S "$root" -B "$build" -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=clang-20
   -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld-20 -DHOD_APP_ONLY=ON \
   -Drexglue_DIR="$install/lib/cmake/rexglue" -DSDL3_DIR="$install/lib/cmake/SDL3" \
   -DCASTLE_IMGUI_DIR="$REXSDK_DIR/thirdparty/imgui"
-cmake --build "$build" --config Release --target hod hod_builder castlecoop
+cmake --build "$build" --config Release --target hod hod_builder castlecoop castle_splitscreen
 
 pkg="$root/out/linux-package/CastleCoop"
 rm -rf "$root/out/linux-package" && mkdir -p "$pkg/bin" "$pkg/lib" "$pkg/share" "$pkg/licenses"
-cp "$build/Release/hod" "$build/Release/hod_builder" "$build/Release/castlecoop" "$pkg/bin/"
+cp "$build/Release/hod" "$build/Release/hod_builder" "$build/Release/castlecoop" \
+  "$build/Release/castle_splitscreen" "$pkg/bin/"
 cp "$install/bin/rexglue" "$pkg/bin/"
 cp -a "$build/Release/"*.so* "$pkg/lib/"
 strip --strip-unneeded "$pkg/bin/"* "$pkg/lib/"*.so*

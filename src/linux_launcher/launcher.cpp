@@ -112,6 +112,7 @@ struct Options {
   std::string online = "off";  // off, xenia, lan, custom
   std::string server;
   bool upnp = true;
+  int players = 1;  // 2-4 = split screen on this machine (castle_splitscreen)
 
   void Load(const fs::path& p) {
     auto kv = ReadKeyValues(p);
@@ -129,6 +130,7 @@ struct Options {
     b("upnp", upnp);
     if (kv.count("online")) online = kv["online"];
     if (kv.count("server")) server = kv["server"];
+    if (kv.count("players")) players = std::clamp(std::atoi(kv["players"].c_str()), 1, 4);
   }
 
   void Save(const fs::path& p) const {
@@ -138,7 +140,7 @@ struct Options {
     out << "name=" << name << "\nscale=" << scale << "\nkeep_shape=" << keep_shape
         << "\nvsync=" << vsync << "\nfxaa=" << fxaa << "\nshow_fps=" << show_fps
         << "\nskip_copies=" << skip_copies << "\nfullscreen=" << fullscreen
-        << "\nonline=" << online << "\nserver=" << server << "\nupnp=" << upnp << "\n";
+        << "\nonline=" << online << "\nserver=" << server << "\nupnp=" << upnp << "\nplayers=" << players << "\n";
     out.close();
     fs::rename(p.string() + ".tmp", p, ec);
   }
@@ -744,6 +746,13 @@ void Launcher::MainMenu(Pad p) {
                                     [this] { Save(); });
                      }
                    }});
+  items.push_back({"Players on this device", opts_.players == 1 ? std::string("1") : std::to_string(opts_.players) + " (split screen)",
+                   true, [this](Pad q) {
+                     if (q == Pad::kRight || q == Pad::kA) opts_.players = opts_.players % 4 + 1;
+                     else if (q == Pad::kLeft) opts_.players = (opts_.players + 2) % 4 + 1;
+                     else return;
+                     Save();
+                   }});
   items.push_back({"Online play", OnlineLabel(opts_.online), true, [this](Pad q) {
                      static const char* modes[] = {"off", "xenia", "lan", "custom"};
                      int i = 0;
@@ -1315,6 +1324,15 @@ int Launcher::Run() {
   if (opts_.show_fps) {
     setenv("CASTLE_SHOW_FPS", "1", 1);
     setenv("REX_GPU_FRAME_STATS", "1", 1);
+  }
+  if (opts_.players > 1) {
+    // Split screen: castle_splitscreen starts one copy per player, links them over LAN and tiles
+    // their windows. It sets each copy's own folder, controller, name and online options.
+    std::vector<std::string> ss = {(app_ / "bin" / "castle_splitscreen").string(),
+                                   "--players=" + std::to_string(opts_.players),
+                                   "--game=" + args[0], "--names=" + opts_.DisplayName()};
+    ss.insert(ss.end(), args.begin() + 1, args.end());
+    args = std::move(ss);
   }
   std::vector<char*> argv;
   for (auto& a : args) argv.push_back(a.data());
