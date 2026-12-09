@@ -253,7 +253,17 @@ void HodOnline::OnClosed(u32 socket) {
   if (IsOnline()) engine_->OnClosed(socket);
 }
 void HodOnline::TranslateSend(u32& ip, u16& port) {
-  if (xenia_online_) return;  // Straight to the peer's public address, as Xenia does.
+  if (xenia_online_) {
+    // Straight to the peer's public address, as Xenia does. The game always talks to port
+    // 1000; when a peer's packets arrive from another port (its router or OS picked one, as on
+    // Linux and Android where the game listens on 41000), answer to that port instead.
+    if (port == kGamePort) {
+      std::lock_guard lock(mutex_);
+      auto it = peer_port_.find(ip);
+      if (it != peer_port_.end()) port = it->second;
+    }
+    return;
+  }
   if (IsOnline()) engine_->TranslateSend(ip, port);
 }
 void HodOnline::TranslateRecv(u32& ip, u16& port) {
@@ -262,6 +272,15 @@ void HodOnline::TranslateRecv(u32& ip, u16& port) {
     std::lock_guard lock(mutex_);
     if (ip != net::kLoopback && traced_recv_.insert(ip).second) {
       REXLOG_INFO("online: the game read a datagram from {}:{}", net::IpToString(ip), port);
+    }
+    if (ip != net::kLoopback && ip != public_ip_ && port != kGamePort) {
+      // Remember where this peer really is and show the game the port it expects.
+      auto [it, added] = peer_port_.try_emplace(ip, port);
+      if (added || it->second != port) {
+        it->second = port;
+        REXLOG_INFO("online: {} sends from port {}; replies go there", net::IpToString(ip), port);
+      }
+      port = kGamePort;
     }
     return;
   }

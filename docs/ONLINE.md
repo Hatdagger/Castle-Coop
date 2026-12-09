@@ -36,6 +36,11 @@ it the same way the fork's `XLiveAPI` does, so our sessions and the fork's share
   minutes) and removes it when the game exits. If no router answers or it refuses, the log says
   which port to forward by hand. Only the host needs the port open; a guest's replies come back
   through its router's normal NAT.
+- Players whose router (or OS) sends from a port other than 1000: the first packet from a peer
+  shows where it really is, so replies to that peer's port 1000 go to the port its packets came
+  from, and the game sees port 1000 on everything it receives. Without this, a host could not
+  answer a guest on Linux or Android (which listen on 41000) or behind a router that rewrites
+  ports, unless the guest had UPnP too.
 - Sessions: create, join, leave, modify, delete, details and search go to
   `/title/58410A7A/sessions/...`. QoS data is posted and read as raw bytes.
 - Properties: the server lists a session in searches only when it has the game type and game
@@ -55,6 +60,26 @@ properties; the guest's Quick Match found it through the server's filters, joine
 went through Finalize Team, Ready and Start the Game into Chapter 1, with the guest's movement
 showing on the host. The real public server and play with the actual Xenia fork have not been
 tried: the cloud test machine cannot reach the Heroku server.
+
+Tested over a simulated internet (Dec 9 2026, `online/test/internet_lab.sh`): the host behind a
+NAT router with UPnP, the guest behind a second NAT router with no UPnP that moves UDP source
+ports (50000-50999), both on Linux (port 41000). The host's game opened UDP 1000 on its router,
+the guest's Quick Match found the team through the server, joined (the host saw it arrive from
+port 50181 and answered there), and both played Chapter 1 together with matching timers and the
+guest's movement showing on the host.
+
+### Trying it yourself
+
+1. Both players: in the launcher set Online play to Xenia Netplay and pick a name.
+2. The player who hosts needs UPnP on in their router (most home routers have it on), or UDP
+   port 1000 forwarded to their machine (to port 41000 on Linux, Steam Deck and Android; to 1000
+   on Windows). Guests need nothing.
+3. Host: Multiplayer, Co-op Mode, Create a Team, Create Team. Guest: Multiplayer, Co-op Mode,
+   Quick Match.
+4. If the guest cannot find or join the team, the host's log (CastleCoop logs folder) has lines
+   starting `online: UPnP:` that say whether the router opened the port.
+5. Two players behind the same router (same public IP) should use LAN instead; Xenia Netplay
+   needs each player on their own internet connection, like Xenia itself.
 
 ## Pieces
 
@@ -160,7 +185,8 @@ Examples:
   (in memory, same paths, status codes and search rules) for testing `online.lobby=xenia:<url>`
   with two copies of the game. Give each copy its own IP (for example a network namespace each),
   because the server tells players apart by public IP.
-- `node online/test/fake_igd.mjs <ip> [--timed-only]`: a fake UPnP router (SSDP, device
+- `online/test/internet_lab.sh up|down` (root): two NAT routers, one with UPnP, around the stand-in server, for testing two copies of the game across "the internet".
+- `node online/test/fake_igd.mjs <ip> [--timed-only] [--iptables <wan>]`: a fake UPnP router (SSDP, device
   description, AddPortMapping/DeletePortMapping/GetExternalIPAddress) that logs each mapping.
   Tested Dec 7 2026: the game maps UDP 1000 to its port 41000 at sign-in, falls back to a timed
   lease on `--timed-only`, removes the mapping on exit, and logs the manual-forward hint when

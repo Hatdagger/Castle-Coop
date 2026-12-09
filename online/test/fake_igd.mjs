@@ -3,11 +3,20 @@
 // handles AddPortMapping / DeletePortMapping / GetExternalIPAddress, logging each mapping.
 //   node online/test/fake_igd.mjs <ip of the interface to serve on> [--timed-only]
 // --timed-only refuses permanent leases with error 725, like some routers.
+// --iptables <wan interface> makes mappings real: each one adds a DNAT rule (run it inside the
+// router's network namespace, as root).
+import { execFileSync } from 'node:child_process';
 import dgram from 'node:dgram';
 import http from 'node:http';
 
 const ip = process.argv[2] ?? '127.0.0.1';
 const timedOnly = process.argv.includes('--timed-only');
+const wanIf = process.argv.includes('--iptables') ? process.argv[process.argv.indexOf('--iptables') + 1] : null;
+const dnat = (op, m) => {
+  if (!wanIf) return;
+  execFileSync('iptables', ['-t', 'nat', op, 'PREROUTING', '-i', wanIf, '-p', m.proto.toLowerCase(),
+    '--dport', m.ext, '-j', 'DNAT', '--to-destination', `${m.client}:${m.port}`]);
+};
 const httpPort = 5000;
 const service = 'urn:schemas-upnp-org:service:WANIPConnection:1';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
@@ -68,12 +77,16 @@ http
         log('AddPortMapping refused (725, permanent lease)', JSON.stringify(m));
         return reply(500, fault(725));
       }
+      const old = mappings.get(`${m.proto}/${m.ext}`);
+      if (old) dnat('-D', old);
+      dnat('-A', m);
       mappings.set(`${m.proto}/${m.ext}`, m);
       log('AddPortMapping', JSON.stringify(m));
       return reply(200, soap(action, ''));
     }
     if (action === 'DeletePortMapping') {
       const k = `${tag(body, 'NewProtocol')}/${tag(body, 'NewExternalPort')}`;
+      if (mappings.has(k)) dnat('-D', mappings.get(k));
       log('DeletePortMapping', k, mappings.delete(k) ? 'removed' : 'not found');
       return reply(200, soap(action, ''));
     }

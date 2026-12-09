@@ -140,6 +140,7 @@ class HodOnline final : public rex::xam::INetProvider {
   std::array<rex::u8, 6> mac_{};
   rex::u16 xenia_bind_port_ = 1000;
   std::map<rex::u32, rex::xam::NetXnAddr> xn_cache_;  // players/find results by IP
+  std::map<rex::u32, rex::u16> peer_port_;  // real source port of peers not on port 1000
   rex::u64 machine_id_ = 0;
   rex::u64 xuid_ = 0;
   std::string gamertag_;
