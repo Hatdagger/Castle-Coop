@@ -15,6 +15,7 @@ Status: early. The base game, Title Update #1, the base characters and the 110 D
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-net-provider.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-perf.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-linux-launcher.patch
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-splitscreen.patch
    ```
 3. Unpack your game into `assets/`:
    ```
@@ -43,6 +44,13 @@ Status: early. The base game, Title Update #1, the base characters and the 110 D
    `--app.user_root=user` points the game at the DLC packages that the setup script copied there.
    Without `--title.update_root` the game crashes early, because it reads data from `update:`.
    DLC packages can stay as the package files from the console (`user/0000000000000000/58410A7A/00000002/<package>`); they do not need extracting.
+
+### Split screen
+
+`castle_splitscreen` (built next to `hod`) runs local co-op on one screen, one controller per player: [docs/SPLITSCREEN.md](docs/SPLITSCREEN.md).
+```
+./out/build/linux-amd64/Release/castle_splitscreen --players=2 --title.game_root=assets --title.update_root=assets_update --app.user_root=user
+```
 
 ### Testing without a screen
 

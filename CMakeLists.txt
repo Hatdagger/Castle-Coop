@@ -131,3 +131,17 @@ if (HOD_LINUX_LAUNCHER)
   set_target_properties(castlecoop PROPERTIES BUILD_RPATH "\$ORIGIN:\$ORIGIN/../lib"
     INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../lib")
 endif ()
+
+# Split screen launcher (docs/SPLITSCREEN.md): one window, one copy of the game per player.
+if (NOT ANDROID)
+  if (WIN32)
+    add_executable(castle_splitscreen WIN32 src/splitscreen/splitscreen.cpp)
+  else ()
+    add_executable(castle_splitscreen src/splitscreen/splitscreen.cpp)
+    find_package(X11 REQUIRED)
+    target_link_libraries(castle_splitscreen PRIVATE X11::X11)
+    # Shipped in one folder with hod and the SDK's libraries.
+    set_target_properties(castle_splitscreen PROPERTIES BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
+  endif ()
+  target_link_libraries(castle_splitscreen PRIVATE SDL3::SDL3)
+endif ()
