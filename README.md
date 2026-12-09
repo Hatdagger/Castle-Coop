@@ -13,6 +13,7 @@ Status: early. The base game, Title Update #1, the base characters and the 110 D
    ```
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-android-and-cross.patch
    git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-net-provider.patch
+   git -C /path/to/rexglue-sdk apply "$PWD"/patches/rexglue-sdk-0.13.1-perf.patch
    ```
 3. Unpack your game into `assets/`:
    ```
@@ -72,6 +73,14 @@ The Android port targets Snapdragon handhelds such as the Retroid Pocket 5 (Andr
 4. Put `assets`, `assets_update` and `user` in a folder named `CastleCoop` at the top of the device's internal storage or microSD card. Install the APK and open it; Android asks for "All files access", which the app needs to read that folder. Turn it on, then close and reopen the app. (Alternatively, the three folders can go in `Android/data/io.github.hatdagger.castlecoop/files/`, which needs no permission but is hard to reach without a PC.) If the files are missing, the app shows an error listing where it looked. Extra command line options go in `CastleCoop/args.txt`, one per line.
 
 The APK holds code recompiled from your copy of the game. Keep it to yourself.
+
+### Android performance options
+
+The launcher has "Run on fast CPU cores only" (on by default: keeps the game on the big cores of chips like the Snapdragon 865, so the once-a-frame GPU command thread never lands on a slow core) and "Show FPS" (opens the frame time overlay, F3 on a PC, and logs per-frame GPU work every 120 frames: draws, resolves, render passes, fence waits and the GPU thread's CPU time). Setting `REX_GPU_FRAME_STATS=1` turns that log on for any platform. The Android build targets ARMv8.2 (Snapdragon 845 and newer); set `HOD_ARM64_MARCH=armv8-a` before `scripts/build_android.sh` for older chips.
+
+The perf patch also makes resolves (the game copying a finished render target into a texture, 9 to 12 times a frame at 1080p) read the render target directly instead of first dumping it into the emulated EDRAM buffer, for the common cases: 32bpp color targets at resolution scale 1, including the game's 4x MSAA targets resolved as single-sampled. Other resolves take the stock path. `--gpu.xenos.direct_host_resolve=false` turns this off. The shader sources and the script that rebuilds the SPIR-V headers are in [patches/shaders](patches/shaders).
+
+It also adds `gpu.xenos.skip_color_depth_transfers`: when the game switches a piece of EDRAM from a color buffer to a depth buffer (or back), the old contents are not converted into the new buffer. Harmony of Despair does this about three times a frame with full-screen 4x MSAA buffers and clears or redraws them afterwards, so the game turns it on by default (about 20-27% faster in cloud tests, same picture). The Android launcher row "Skip color/depth buffer copies" or `--gpu.xenos.skip_color_depth_transfers=false` turns it off if something looks wrong.
 
 See [docs/NOTES.md](docs/NOTES.md) for what we know about the game's layout and the manifest fixes.
 

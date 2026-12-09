@@ -13,6 +13,12 @@ if (REXSDK_DIR)
 else ()
   find_package(rexglue 0.13.1 REQUIRED CONFIG)
 endif ()
+if (ANDROID)
+  # The NDK turns on stack canaries for every function with a local array or address-taken local,
+  # which is most recompiled functions. They cost a load and a compare per call, so leave them out
+  # of this project's code (the SDK above keeps them).
+  add_compile_options(-fno-stack-protector)
+endif ()
 rexglue_project(hod OUTPUT_DIR generated/default)
 
 # Online play: the castle_net engine (no SDK dependency) and the SDK net provider.

@@ -3,6 +3,9 @@
 #include <rex/app/title_app.h>
 #include <rex/path_settings.h>
 #include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
+
+#include <cstdlib>
 
 #include "generated/default/hod_init.h"
 #include "online/hod_online.h"
@@ -17,6 +20,15 @@ class HodApp : public rex::app::TitleApp {
     // owns the copy this build recompiles, so report the full license. The config file and the
     // command line (--kernel.license_mask) can still override it.
     if (auto r = settings.SetText(rex::SettingLayer::kTitle, "kernel.license_mask", "1"); !r) {
+      return r;
+    }
+    // Harmony of Despair clears or redraws its depth and color buffers after switching EDRAM
+    // between them, so copying color bits into depth (and back) is wasted work: a few full-screen
+    // 4x MSAA draws a frame. Checked in Chapter 1 and the menus.
+    // --gpu.xenos.skip_color_depth_transfers=false turns the copies back on.
+    if (auto r = settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.skip_color_depth_transfers",
+                                  "true");
+        !r) {
       return r;
     }
     if (auto r = TitleApp::OnConfigure(settings); !r) return r;
@@ -36,6 +48,13 @@ class HodApp : public rex::app::TitleApp {
       }
     }
     online_.Start(REX_PATHS().user_root.Get(), profile_name);
+    // CASTLE_SHOW_FPS (set by the Android launcher's "Show FPS" option) opens the frame time
+    // overlay, which F3 toggles on a keyboard.
+    if (const char* fps = std::getenv("CASTLE_SHOW_FPS"); fps && fps[0] == '1') {
+      if (rex::ui::IUISystem* ui = FindUI()) {
+        ui->PostTask([ui] { ui->ShowOverlay("debug", true); });
+      }
+    }
     return {};
   }
 
