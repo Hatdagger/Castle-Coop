@@ -1,0 +1,842 @@
+diff --git a/include/rex/xam/net_provider.h b/include/rex/xam/net_provider.h
+new file mode 100644
+index 0000000..5afa61b
+--- /dev/null
++++ b/include/rex/xam/net_provider.h
+@@ -0,0 +1,115 @@
++/**
++ * @file        rex/xam/net_provider.h
++ * @brief       Lets a title supply online play: identity, XNet addressing, UDP address
++ *              translation and XAM session messages.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#pragma once
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::xam {
++
++/** An XNADDR in host byte order. */
++struct NetXnAddr {
++  u32 ina = 0;
++  u32 ina_online = 0;
++  u16 port_online = 0;
++  u8 enet[6] = {};
++  u8 online[20] = {};
++};
++
++/**
++ * A title-side network provider. Every method has a default that keeps the SDK's offline
++ * behaviour, so a provider overrides only what it supports. Methods are called on guest threads
++ * and must be thread safe. Addresses and ports are in host byte order.
++ */
++class INetProvider {
++ public:
++  virtual ~INetProvider() = default;
++
++  // ---- identity ----
++  /** True when user 0 should appear signed in to Xbox Live (sign-in state 2). */
++  virtual bool IsOnline() { return false; }
++  /** The XUID user 0 reports while online. */
++  virtual std::optional<u64> OnlineXuid() { return std::nullopt; }
++  /** The gamertag user 0 reports while online. */
++  virtual std::optional<std::string> Gamertag() { return std::nullopt; }
++
++  // ---- UDP sockets ----
++  /** Called before a UDP socket binds; may rewrite the address. */
++  virtual void PrepareBind([[maybe_unused]] u32 socket, [[maybe_unused]] u32& ip,
++                           [[maybe_unused]] u16& port) {}
++  /** Called after a successful bind with the port the title asked for and the one it got. */
++  virtual void OnBound([[maybe_unused]] u32 socket, [[maybe_unused]] u16 requested_port,
++                       [[maybe_unused]] u16 actual_port) {}
++  virtual void OnClosed([[maybe_unused]] u32 socket) {}
++  /** Rewrites a destination before sendto/WSASendTo. */
++  virtual void TranslateSend([[maybe_unused]] u32& ip, [[maybe_unused]] u16& port) {}
++  /** Rewrites a source after recvfrom/WSARecvFrom. */
++  virtual void TranslateRecv([[maybe_unused]] u32& ip, [[maybe_unused]] u16& port) {}
++
++  // ---- XNet ----
++  /** Fills the title address; returns the XNET_GET_XNADDR_* status, or nullopt for the default. */
++  virtual std::optional<u32> GetTitleXnAddr([[maybe_unused]] NetXnAddr& addr) {
++    return std::nullopt;
++  }
++  /** Maps an XNADDR to the address the title sends to. */
++  virtual std::optional<u32> XnAddrToInAddr([[maybe_unused]] const NetXnAddr& addr) {
++    return std::nullopt;
++  }
++  /** Maps an address back to its XNADDR. */
++  virtual bool InAddrToXnAddr([[maybe_unused]] u32 in_addr, [[maybe_unused]] NetXnAddr& addr) {
++    return false;
++  }
++  /** XNetConnect: start connecting. Returns true when handled. */
++  virtual bool Connect([[maybe_unused]] u32 in_addr) { return false; }
++  /** XNetGetConnectStatus, or nullopt for the default. */
++  virtual std::optional<u32> GetConnectStatus([[maybe_unused]] u32 in_addr) {
++    return std::nullopt;
++  }
++
++  /** XNetQosListen on a session key id. Returns the result, or nullopt for the default. */
++  virtual std::optional<u32> QosListen([[maybe_unused]] u64 kid,
++                                       [[maybe_unused]] const std::vector<u8>& data,
++                                       [[maybe_unused]] u32 flags) {
++    return std::nullopt;
++  }
++  struct QosResult {
++    u32 rtt_ms = 30;
++    std::vector<u8> data;
++  };
++  /** XNetQosLookup for one host: nullopt reports it as not contacted. */
++  virtual std::optional<QosResult> QosLookup([[maybe_unused]] u64 kid,
++                                             [[maybe_unused]] const NetXnAddr& host) {
++    return std::nullopt;
++  }
++
++  // ---- XAM messages ----
++  /**
++   * Handles an XMsg request (XMsgStartIORequest, XMsgInProcessCall) before the SDK's applets.
++   * Return the result to report, or nullopt to let the SDK handle it.
++   */
++  virtual std::optional<u32> HandleMessage([[maybe_unused]] u32 app, [[maybe_unused]] u32 message,
++                                           [[maybe_unused]] u32 buffer_ptr,
++                                           [[maybe_unused]] u32 buffer_length) {
++    return std::nullopt;
++  }
++};
++
++/** Installs the provider (nullptr removes it). The provider must outlive the title. */
++REX_XAM_API void SetNetProvider(INetProvider* provider);
++REX_XAM_API INetProvider* GetNetProvider();
++/** Translates a guest address of the running title to a host pointer. */
++REX_XAM_API u8* GuestToHost(u32 address);
++
++}  // namespace rex::xam
+diff --git a/src/kernel/xam/xam_forwards.cpp b/src/kernel/xam/xam_forwards.cpp
+index 9c431c5..a656875 100644
+--- a/src/kernel/xam/xam_forwards.cpp
++++ b/src/kernel/xam/xam_forwards.cpp
+@@ -38,6 +38,14 @@ REX_XAM_FORWARD(__imp__NetDll_WSASetLastError)
+ REX_XAM_FORWARD(__imp__NetDll_WSAStartup)
+ REX_XAM_FORWARD(__imp__NetDll_WSAWaitForMultipleEvents)
+ REX_XAM_FORWARD(__imp__NetDll_XNetCleanup)
++REX_XAM_FORWARD(__imp__NetDll_XNetConnect)
++REX_XAM_FORWARD(__imp__NetDll_XNetCreateKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetGetConnectStatus)
++REX_XAM_FORWARD(__imp__NetDll_XNetQosLookup)
++REX_XAM_FORWARD(__imp__NetDll_XNetRegisterKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetReplaceKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetUnregisterInAddr)
++REX_XAM_FORWARD(__imp__NetDll_XNetUnregisterKey)
+ REX_XAM_FORWARD(__imp__NetDll_XNetDnsLookup)
+ REX_XAM_FORWARD(__imp__NetDll_XNetDnsRelease)
+ REX_XAM_FORWARD(__imp__NetDll_XNetGetDebugXnAddr)
+diff --git a/src/kernel/xam/xam_stub.cpp b/src/kernel/xam/xam_stub.cpp
+index 7413763..de7eafd 100644
+--- a/src/kernel/xam/xam_stub.cpp
++++ b/src/kernel/xam/xam_stub.cpp
+@@ -1176,25 +1176,17 @@ REX_EXPORT_STUB(__imp__NetDll_XHttpSetStatusCallback);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpShutdown);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpStartup);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpWriteData);
+-REX_EXPORT_STUB(__imp__NetDll_XNetConnect);
+-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
+-REX_EXPORT_STUB(__imp__NetDll_XNetGetConnectStatus);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
+ REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+-REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
+-REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
+ REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
+diff --git a/src/xam/CMakeLists.txt b/src/xam/CMakeLists.txt
+index 87ea8f4..3bb936a 100644
+--- a/src/xam/CMakeLists.txt
++++ b/src/xam/CMakeLists.txt
+@@ -22,6 +22,7 @@ set(REXXAM_SOURCES
+     xam_locale.cpp
+     xam_msg.cpp
+     xam_net.cpp
++    net_provider.cpp
+     xam_notify.cpp
+     xam_nui.cpp
+     xam_party.cpp
+diff --git a/src/xam/net_provider.cpp b/src/xam/net_provider.cpp
+new file mode 100644
+index 0000000..3bb269a
+--- /dev/null
++++ b/src/xam/net_provider.cpp
+@@ -0,0 +1,32 @@
++/**
++ * @file        xam/net_provider.cpp
++ * @brief       The title's network provider slot.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include <atomic>
++
++#include "xam/xam_state.h"
++#include <rex/xam/net_provider.h>
++
++namespace rex::xam {
++
++namespace {
++std::atomic<INetProvider*> g_provider{nullptr};
++}  // namespace
++
++void SetNetProvider(INetProvider* provider) {
++  g_provider.store(provider, std::memory_order_release);
++}
++
++INetProvider* GetNetProvider() {
++  return g_provider.load(std::memory_order_acquire);
++}
++
++u8* GuestToHost(u32 address) {
++  return CurrentTitle().membase.TranslateVirtual<u8*>(address);
++}
++
++}  // namespace rex::xam
+diff --git a/src/xam/xam_msg.cpp b/src/xam/xam_msg.cpp
+index b62ee39..bb79331 100644
+--- a/src/xam/xam_msg.cpp
++++ b/src/xam/xam_msg.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include "xam/xam_state.h"
++#include <rex/xam/net_provider.h>
+ #include "xam/xam_ui.h"
+ #include <rex/kernel/xboxkrnl.h>
+ #include <rex/logging/log_category.h>
+@@ -32,6 +33,11 @@ namespace xam {
+ using namespace rex::kernel;
+ 
+ u32 XMsgInProcessCall_entry(u32 app, u32 message, u32 arg1, u32 arg2) {
++  if (auto* provider = GetNetProvider()) {
++    if (auto handled = provider->HandleMessage(app, message, arg1, arg2)) {
++      return *handled;
++    }
++  }
+   auto result = CurrentXAM().GetAppManager().DispatchMessageSync(app, message, arg1, arg2);
+   if (result == kernel::X_ERROR_NOT_FOUND) {
+     REXXAM_ERROR("XMsgInProcessCall: app {:08X} undefined", app);
+@@ -56,8 +62,13 @@ struct XMSGSTARTIOREQUEST_UNKNOWNARG {
+ kernel::X_HRESULT XMsgStartIORequestEx(u32 app, u32 message, u32 overlapped_ptr, u32 buffer_ptr,
+                                        u32 buffer_length,
+                                        [[maybe_unused]] XMSGSTARTIOREQUEST_UNKNOWNARG* unknown) {
+-  auto result =
+-      CurrentXAM().GetAppManager().DispatchMessageAsync(app, message, buffer_ptr, buffer_length);
++  std::optional<u32> handled;
++  if (auto* provider = GetNetProvider()) {
++    handled = provider->HandleMessage(app, message, buffer_ptr, buffer_length);
++  }
++  auto result = handled ? *handled
++                        : CurrentXAM().GetAppManager().DispatchMessageAsync(app, message, buffer_ptr,
++                                                                            buffer_length);
+   if (result == kernel::X_E_NOTFOUND) {
+     REXXAM_ERROR("XMsgStartIORequestEx: app {:08X} undefined", app);
+     result = kernel::X_E_INVALIDARG;
+diff --git a/src/xam/xam_net.cpp b/src/xam/xam_net.cpp
+index 1fca837..32629b9 100644
+--- a/src/xam/xam_net.cpp
++++ b/src/xam/xam_net.cpp
+@@ -11,9 +11,13 @@
+ 
+ #include <algorithm>
+ #include <bit>
++#include <chrono>
+ #include <cstring>
+ #include <limits>
++#include <mutex>
++#include <random>
+ #include <span>
++#include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
+@@ -42,6 +46,7 @@
+ #include "xam/stub_log.h"
+ #include "xam/xam_bodies.h"
+ #include "xam/xam_state.h"
++#include <rex/xam/net_provider.h>
+ 
+ #if REX_PLATFORM_WIN32
+ // Must be included last, it expects windows.h to be included before it.
+@@ -68,6 +73,9 @@ constexpr u32 kWSAEWOULDBLOCK = 0x2733;
+ constexpr u32 kWSAECANCELLED = 0x2777;
+ constexpr u32 kWSAIOIncomplete = 996;
+ constexpr u32 kWSAIOPending = 997;
++// What a pending overlapped block holds in Internal on the console (STATUS_PENDING). Titles poll
++// it directly: Harmony of Despair treats anything else as finished.
++constexpr u32 kOverlappedPending = 0x103;
+ using namespace rex::kernel;
+ 
+ namespace {
+@@ -85,6 +93,28 @@ Pinned<SocketObject> GetSocket(u32 socket_handle) {
+   return socket;
+ }
+ 
++/** Applies the title's net provider to a guest-order address, for sends. */
++void ProviderTranslateSend(N_XSOCKADDR_IN& addr) {
++  if (auto* provider = GetNetProvider()) {
++    u32 ip = addr.sin_addr;
++    u16 port = addr.sin_port;
++    provider->TranslateSend(ip, port);
++    addr.sin_addr = ip;
++    addr.sin_port = port;
++  }
++}
++
++/** Applies the title's net provider to a received source address. */
++void ProviderTranslateRecv(N_XSOCKADDR_IN& addr) {
++  if (auto* provider = GetNetProvider()) {
++    u32 ip = addr.sin_addr;
++    u16 port = addr.sin_port;
++    provider->TranslateRecv(ip, port);
++    addr.sin_addr = ip;
++    addr.sin_port = port;
++  }
++}
++
+ u32 CallError(const SocketObject& socket) {
+   return socket.closed ? kWSAEINTR : rex::platform::GetSocketError();
+ }
+@@ -124,10 +154,12 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
+   if (!from_ptr || !from_len) {
+     return;
+   }
++  N_XSOCKADDR_IN source = result.from;
++  ProviderTranslateRecv(source);
+   XSOCKADDR_IN from{};
+-  from.sin_family = result.from.sin_family;
+-  from.sin_port = result.from.sin_port;
+-  from.sin_addr = result.from.sin_addr;
++  from.sin_family = source.sin_family;
++  from.sin_port = source.sin_port;
++  from.sin_addr = source.sin_addr;
+   std::memcpy(from_ptr.GetHostPtr(), &from, std::min<u32>(*from_len, sizeof(from)));
+   *from_len = result.from_len;
+ }
+@@ -269,8 +301,18 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, MappedVoid buffer_ptr, Mappe
+ }
+ 
+ u32 NetDll_XNetRandom_entry([[maybe_unused]] u32 caller, MappedVoid buffer_ptr, u32 length) {
+-  std::memset(buffer_ptr, 0xBB, length);
+-
++  // Titles use these bytes for connection nonces and key ids, so two machines must not get the
++  // same ones (a fixed fill made a host take a joining peer's packets for its own).
++  static std::mutex mutex;
++  static std::mt19937_64 rng{std::random_device{}() ^
++                             (u64(std::random_device{}()) << 32) ^
++                             u64(std::chrono::steady_clock::now().time_since_epoch().count())};
++  std::lock_guard lock(mutex);
++  auto* out = static_cast<u8*>(buffer_ptr.GetHostPtr());
++  for (u32 i = 0; i < length; i += 8) {
++    u64 v = rng();
++    std::memcpy(out + i, &v, std::min<u32>(8, length - i));
++  }
+   return 0;
+ }
+ 
+@@ -382,7 +424,7 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+     if (result.would_block) {
+       const u32 event_handle = overlapped->event_handle;
+       overlapped->internal_high = 0;
+-      overlapped->internal.Store(kWSAIOIncomplete, std::memory_order_release);
++      overlapped->internal.Store(kOverlappedPending, std::memory_order_release);
+       if (event_handle) {
+         if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
+           event->Reset();
+@@ -471,6 +513,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+   }
+ 
+   N_XSOCKADDR_IN native_to(to_ptr);
++  ProviderTranslateSend(native_to);
+   const int sent =
+       socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
+   const u32 error = sent == -1 ? CallError(*socket) : 0;
+@@ -514,7 +557,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
+         [&] { return overlapped->internal.Load(std::memory_order_acquire); });
+   };
+   u32 status = load_status();
+-  while (status == kWSAIOIncomplete) {
++  while (status == kOverlappedPending) {
+     if (!wait || !overlapped->event_handle ||
+         kernel::XFAILED(CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(
+             overlapped->event_handle, 0, 1, 0, nullptr))) {
+@@ -620,7 +663,36 @@ struct XnAddrStatus {
+   static const u32 kXNetGetXNAddrTroubleshoot = 0x00008000;
+ };
+ 
++namespace {
++
++void ToGuest(const NetXnAddr& in, XNADDR& out) {
++  out.ina.s_addr = htonl(in.ina);
++  out.inaOnline.s_addr = htonl(in.ina_online);
++  out.wPortOnline = in.port_online;
++  std::memcpy(out.abEnet, in.enet, sizeof(out.abEnet));
++  std::memcpy(out.abOnline, in.online, sizeof(out.abOnline));
++}
++
++NetXnAddr FromGuest(const XNADDR& in) {
++  NetXnAddr out;
++  out.ina = ntohl(in.ina.s_addr);
++  out.ina_online = ntohl(in.inaOnline.s_addr);
++  out.port_online = in.wPortOnline;
++  std::memcpy(out.enet, in.abEnet, sizeof(out.enet));
++  std::memcpy(out.online, in.abOnline, sizeof(out.online));
++  return out;
++}
++
++}  // namespace
++
+ u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
++  if (auto* provider = GetNetProvider()) {
++    NetXnAddr addr;
++    if (auto status = provider->GetTitleXnAddr(addr)) {
++      ToGuest(addr, *addr_ptr);
++      return *status;
++    }
++  }
+   addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
+   addr_ptr->inaOnline.s_addr = 0;
+   addr_ptr->wPortOnline = 0;
+@@ -651,11 +723,29 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused
+   rex::string::CopyTruncating(string_out, "666.666.666.666", string_size);
+ }
+ 
++// XNet key ids (XNKIDs) as the title registered and used them, kept raw (guest byte order).
++static std::mutex g_net_keys_mutex;
++static std::unordered_map<u32, u64> g_kid_by_in_addr;
++static u64 g_last_registered_kid = 0;
++
+ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> xn_addr,
+                                     [[maybe_unused]] MappedVoid xid, MappedVoid in_addr) {
+   if (!xn_addr || !in_addr) {
+     return 1;
+   }
++  if (auto* provider = GetNetProvider()) {
++    if (auto mapped = provider->XnAddrToInAddr(FromGuest(*xn_addr))) {
++      if (xid) {
++        std::lock_guard lock(g_net_keys_mutex);
++        u64 id;
++        std::memcpy(&id, xid.GetHostPtr(), 8);
++        g_kid_by_in_addr[*mapped] = id;
++      }
++      const u32 guest_order = htonl(*mapped);
++      std::memcpy(in_addr.GetHostPtr(), &guest_order, sizeof(guest_order));
++      return 0;
++    }
++  }
+   u32 addr = 0;
+   std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
+   if (!addr) {
+@@ -665,13 +755,86 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+   return addr ? 0 : 1;
+ }
+ 
+-u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller,
+-                                    [[maybe_unused]] MappedVoid in_addr,
+-                                    [[maybe_unused]] GuestPtrT<XNADDR> xn_addr,
+-                                    [[maybe_unused]] MappedVoid xid) {
++// An IN_ADDR passed by value arrives in a register as the big-endian value of its bytes, which
++// is the address in host order.
++u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller, u32 in_addr,
++                                    GuestPtrT<XNADDR> xn_addr, MappedVoid xid) {
++  if (auto* provider = GetNetProvider()) {
++    NetXnAddr addr;
++    if (xn_addr && provider->InAddrToXnAddr(in_addr, addr)) {
++      ToGuest(addr, *xn_addr);
++      if (xid) {
++        // The key the address was reached with: the one the title mapped it under, or else the
++        // key it registered last (a peer that connected to our session used our session key).
++        std::lock_guard lock(g_net_keys_mutex);
++        auto it = g_kid_by_in_addr.find(in_addr);
++        u64 id = it != g_kid_by_in_addr.end() ? it->second : g_last_registered_kid;
++        std::memcpy(xid.GetHostPtr(), &id, 8);
++      }
++      return 0;
++    }
++  }
+   return 1;
+ }
+ 
++u32 NetDll_XNetConnect_entry([[maybe_unused]] u32 caller, u32 in_addr) {
++  if (auto* provider = GetNetProvider()) {
++    provider->Connect(in_addr);
++  }
++  return 0;
++}
++
++u32 NetDll_XNetGetConnectStatus_entry([[maybe_unused]] u32 caller, u32 in_addr) {
++  if (auto* provider = GetNetProvider()) {
++    if (auto status = provider->GetConnectStatus(in_addr)) {
++      return *status;
++    }
++  }
++  // XNET_CONNECT_STATUS_CONNECTED: plain addresses need no key exchange.
++  return 2;
++}
++
++u32 NetDll_XNetRegisterKey_entry([[maybe_unused]] u32 caller, MappedVoid kid,
++                                 [[maybe_unused]] MappedVoid key) {
++  if (kid) {
++    std::lock_guard lock(g_net_keys_mutex);
++    std::memcpy(&g_last_registered_kid, kid.GetHostPtr(), 8);
++  }
++  return 0;
++}
++
++u32 NetDll_XNetUnregisterKey_entry([[maybe_unused]] u32 caller, MappedVoid kid) {
++  if (kid) {
++    std::lock_guard lock(g_net_keys_mutex);
++    u64 id;
++    std::memcpy(&id, kid.GetHostPtr(), 8);
++    if (id == g_last_registered_kid) g_last_registered_kid = 0;
++    std::erase_if(g_kid_by_in_addr, [&](const auto& e) { return e.second == id; });
++  }
++  return 0;
++}
++
++u32 NetDll_XNetReplaceKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid old_kid,
++                                [[maybe_unused]] MappedVoid new_kid) {
++  return 0;
++}
++
++u32 NetDll_XNetCreateKey_entry(u32 caller, MappedVoid kid, MappedVoid key) {
++  // An online peer key id (top byte 0x80) and a random exchange key.
++  if (kid) {
++    NetDll_XNetRandom_entry(caller, kid, 8);
++    static_cast<u8*>(kid.GetHostPtr())[0] = 0x80;
++  }
++  if (key) {
++    NetDll_XNetRandom_entry(caller, key, 16);
++  }
++  return 0;
++}
++
++u32 NetDll_XNetUnregisterInAddr_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr) {
++  return 0;
++}
++
+ u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 port) {
+   return 1;
+ }
+@@ -685,6 +848,11 @@ struct XEthernetStatus {
+ };
+ 
+ u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
++  auto* provider = GetNetProvider();
++  if (provider && provider->IsOnline()) {
++    return XEthernetStatus::kXNetEthernetLinkActive | XEthernetStatus::kXNetEthernetLink100Mbps |
++           XEthernetStatus::kXNetEthernetLinkFullDuplex;
++  }
+   return 0;
+ }
+ 
+@@ -738,12 +906,96 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
+   return 0;
+ }
+ 
+-u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id,
+-                               [[maybe_unused]] MappedVoid data, [[maybe_unused]] u32 data_size,
+-                               [[maybe_unused]] u32 r7, [[maybe_unused]] u32 flags) {
++u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, MappedVoid id, MappedVoid data,
++                               u32 data_size, [[maybe_unused]] u32 bits_per_sec, u32 flags) {
++  if (auto* provider = GetNetProvider(); provider && id) {
++    const auto* id_bytes = static_cast<const u8*>(id.GetHostPtr());
++    u64 kid = 0;
++    for (int i = 0; i < 8; ++i) {
++      kid = (kid << 8) | id_bytes[i];
++    }
++    std::vector<u8> bytes;
++    if (data && data_size) {
++      const auto* d = static_cast<const u8*>(data.GetHostPtr());
++      bytes.assign(d, d + data_size);
++    }
++    if (auto result = provider->QosListen(kid, bytes, flags)) {
++      return *result;
++    }
++  }
+   return kernel::X_ERROR_FUNCTION_FAILED;
+ }
+ 
++/**
++ * Probes session hosts. With a net provider, each target gets a completed result carrying the
++ * host's listen data; without one every target reports no contact.
++ */
++u32 NetDll_XNetQosLookup_entry([[maybe_unused]] u32 caller, u32 count, MappedU32 xnaddrs,
++                               MappedU32 kids, [[maybe_unused]] MappedU32 keys,
++                               [[maybe_unused]] u32 service_count,
++                               [[maybe_unused]] MappedU32 service_addrs,
++                               [[maybe_unused]] MappedU32 service_ids,
++                               [[maybe_unused]] u32 probes, [[maybe_unused]] u32 bits_per_sec,
++                               [[maybe_unused]] u32 flags, u32 event_handle, MappedU32 pqos) {
++  constexpr u8 kComplete = 0x01, kContacted = 0x02, kDataReceived = 0x08;
++  auto& heap = CurrentTitle().heap;
++  auto& membase = CurrentTitle().membase;
++  const u32 qos_size = static_cast<u32>(sizeof(XNQOS) + sizeof(XNQOSINFO) * std::max(1u, count));
++  const u32 qos_guest = heap.SystemHeapAlloc(qos_size);
++  auto* qos = membase.TranslateVirtual<XNQOS*>(qos_guest);
++  std::memset(static_cast<void*>(qos), 0, qos_size);
++  qos->count = count;
++  qos->count_pending = 0;
++  auto* provider = GetNetProvider();
++  const be_u32* xnaddr_list = xnaddrs ? xnaddrs.GetHostPtr() : nullptr;
++  const be_u32* kid_list = kids ? kids.GetHostPtr() : nullptr;
++  for (u32 i = 0; i < count; ++i) {
++    auto& info = qos->info[i];
++    info.flags = kComplete;
++    if (!provider || !kid_list) {
++      continue;
++    }
++    const u32 kid_guest = kid_list[i];
++    const u8* kid_bytes = membase.TranslateVirtual<const u8*>(kid_guest);
++    u64 kid = 0;
++    for (int b = 0; b < 8; ++b) {
++      kid = (kid << 8) | kid_bytes[b];
++    }
++    NetXnAddr target;
++    if (xnaddr_list && xnaddr_list[i]) {
++      target = FromGuest(*membase.TranslateVirtual<const XNADDR*>(u32(xnaddr_list[i])));
++    }
++    auto result = provider->QosLookup(kid, target);
++    if (!result) {
++      continue;
++    }
++    info.flags = kComplete | kContacted;
++    info.rtt_min_in_msecs = static_cast<u16>(result->rtt_ms);
++    info.rtt_med_in_msecs = static_cast<u16>(result->rtt_ms);
++    info.up_bits_per_sec = 4 * 1024 * 1024;
++    info.down_bits_per_sec = 4 * 1024 * 1024;
++    info.xmit_count = 1;
++    info.recv_count = 1;
++    if (!result->data.empty()) {
++      const u32 data_guest = heap.SystemHeapAlloc(static_cast<u32>(result->data.size()));
++      std::memcpy(membase.TranslateVirtual<u8*>(data_guest), result->data.data(),
++                  result->data.size());
++      info.data_ptr = data_guest;
++      info.data_len = static_cast<u16>(result->data.size());
++      info.flags = info.flags | kDataReceived;
++    }
++  }
++  if (pqos) {
++    *pqos = qos_guest;
++  }
++  if (event_handle) {
++    if (auto ev = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
++      ev->Set();
++    }
++  }
++  return 0;
++}
++
+ u32 NetDll_inet_addr_entry(MappedString addr_ptr) {
+   if (!addr_ptr) {
+     return -1;
+@@ -798,6 +1050,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
+   }
+ 
+   socket->CancelReceive();
++  if (auto* provider = GetNetProvider()) {
++    provider->OnClosed(socket_handle);
++  }
+   if (!socket->Cancel() || !CurrentTitle().objects.Close(socket_handle)) {
+     CurrentThread().SetLastError(kWSAENOTSOCK);
+     return -1;
+@@ -878,6 +1133,15 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+   }
+ 
+   N_XSOCKADDR_IN native_name(name);
++  const u16 requested_port = native_name.sin_port;
++  auto* provider = socket->type == kXSockDgram ? GetNetProvider() : nullptr;
++  if (provider && IsValidNameLength(namelen)) {
++    u32 ip = native_name.sin_addr;
++    u16 port = native_name.sin_port;
++    provider->PrepareBind(socket_handle, ip, port);
++    native_name.sin_addr = ip;
++    native_name.sin_port = port;
++  }
+ 
+   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
+   // A host can refuse a port below 1024 to a process without privileges: Linux does for every
+@@ -894,6 +1158,13 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
+     return -1;
+   }
++  if (provider) {
++    sockaddr_in bound{};
++    i32 bound_len = sizeof(bound);
++    if (socket->socket.GetLocalName(reinterpret_cast<sockaddr*>(&bound), &bound_len) >= 0) {
++      provider->OnBound(socket_handle, requested_port, ntohs(bound.sin_port));
++    }
++  }
+ 
+   return 0;
+ }
+@@ -1161,6 +1432,9 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
+   int ret =
+       socket->RecvFrom(buf_ptr, buf_len, flags, &native_from, fromlen_ptr ? &native_fromlen : 0);
+ 
++  if (ret != -1) {
++    ProviderTranslateRecv(native_from);
++  }
+   if (from_ptr) {
+     from_ptr->sin_family = native_from.sin_family;
+     from_ptr->sin_port = native_from.sin_port;
+@@ -1210,6 +1484,7 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
+   }
+ 
+   N_XSOCKADDR_IN native_to(to_ptr);
++  ProviderTranslateSend(native_to);
+   const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
+   if (ret == -1) {
+     SetCallError(*socket);
+@@ -1261,6 +1536,14 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
+ REX_XAM_BODY(__imp__NetDll_XNetQosServiceLookup, rex::xam::NetDll_XNetQosServiceLookup_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetQosRelease, rex::xam::NetDll_XNetQosRelease_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetQosListen, rex::xam::NetDll_XNetQosListen_entry)
++REX_XAM_BODY(__imp__NetDll_XNetQosLookup, rex::xam::NetDll_XNetQosLookup_entry)
++REX_XAM_BODY(__imp__NetDll_XNetConnect, rex::xam::NetDll_XNetConnect_entry)
++REX_XAM_BODY(__imp__NetDll_XNetGetConnectStatus, rex::xam::NetDll_XNetGetConnectStatus_entry)
++REX_XAM_BODY(__imp__NetDll_XNetRegisterKey, rex::xam::NetDll_XNetRegisterKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetUnregisterKey, rex::xam::NetDll_XNetUnregisterKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetReplaceKey, rex::xam::NetDll_XNetReplaceKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetCreateKey, rex::xam::NetDll_XNetCreateKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetUnregisterInAddr, rex::xam::NetDll_XNetUnregisterInAddr_entry)
+ REX_XAM_BODY(__imp__NetDll_inet_addr, rex::xam::NetDll_inet_addr_entry)
+ REX_XAM_BODY(__imp__NetDll_socket, rex::xam::NetDll_socket_entry)
+ REX_XAM_BODY(__imp__NetDll_closesocket, rex::xam::NetDll_closesocket_entry)
+diff --git a/src/xam/xam_user.cpp b/src/xam/xam_user.cpp
+index 9da1adb..e9e7154 100644
+--- a/src/xam/xam_user.cpp
++++ b/src/xam/xam_user.cpp
+@@ -21,6 +21,7 @@
+ #include <rex/xam/achievement_manager.h>
+ #include <rex/xam/content_manager.h>
+ #include <rex/xam/user_profile.h>
++#include <rex/xam/net_provider.h>
+ #include <rex/kernel/thread_registry.h>
+ #include <rex/types.h>
+ #include <rex/string/text.h>
+@@ -42,6 +43,39 @@ namespace xam {
+ 
+ using namespace rex::kernel;
+ 
++namespace {
++
++/** The provider while it reports user 0 signed in to Live, else null. */
++INetProvider* OnlineProvider() {
++  auto* provider = GetNetProvider();
++  return provider && provider->IsOnline() ? provider : nullptr;
++}
++
++/** The online XUID while online, else the profile XUID. Content keeps using the profile XUID. */
++u64 OnlineOrProfileXuid(const UserProfile& profile) {
++  if (auto* provider = OnlineProvider()) {
++    if (auto xuid = provider->OnlineXuid()) {
++      return *xuid;
++    }
++  }
++  return profile.GetXUID();
++}
++
++std::string UserName(const UserProfile& profile) {
++  if (auto* provider = OnlineProvider()) {
++    if (auto name = provider->Gamertag()) {
++      return *name;
++    }
++  }
++  return profile.GetName();
++}
++
++u32 SigninState(const UserProfile& profile) {
++  return OnlineProvider() ? 2 : profile.GetSigninState();
++}
++
++}  // namespace
++
+ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
+   REX_ASSERT(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
+              type_mask == 7);
+@@ -55,7 +89,7 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
+       auto& user_profile = CurrentXAM().GetUserProfile();
+       auto type = user_profile.GetType() & type_mask;
+       if (type & (1 | 2 | 4)) {
+-        xuid = user_profile.GetXUID();
++        xuid = (type_mask & 2) ? OnlineOrProfileXuid(user_profile) : user_profile.GetXUID();
+         result = kernel::X_E_SUCCESS;
+       }
+     }
+@@ -71,7 +105,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
+   if (user_index < 4) {
+     if (user_index == 0) {
+       auto& user_profile = CurrentXAM().GetUserProfile();
+-      signin_state = user_profile.GetSigninState();
++      signin_state = SigninState(user_profile);
+     }
+   }
+   return signin_state;
+@@ -99,9 +133,9 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
+   }
+ 
+   auto& user_profile = CurrentXAM().GetUserProfile();
+-  info->xuid = user_profile.GetXUID();
+-  info->signin_state = user_profile.GetSigninState();
+-  rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
++  info->xuid = OnlineOrProfileXuid(user_profile);
++  info->signin_state = SigninState(user_profile);
++  rex::string::CopyTruncating(info->name, UserName(user_profile), rex::CountOf(info->name));
+   return kernel::X_E_SUCCESS;
+ }
+ 
+@@ -115,7 +149,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
+   }
+ 
+   auto& user_profile = CurrentXAM().GetUserProfile();
+-  const auto& user_name = user_profile.GetName();
++  const auto user_name = UserName(user_profile);
+   rex::string::CopyTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
+   return kernel::X_E_SUCCESS;
+ }
+@@ -134,7 +168,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
+   }
+ 
+   auto& user_profile = CurrentXAM().GetUserProfile();
+-  auto user_name = rex::string::ToUTF16(user_profile.GetName());
++  auto user_name = rex::string::ToUTF16(UserName(user_profile));
+   rex::string::CopyAndSwapTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
+   return kernel::X_E_SUCCESS;
+ }
+@@ -338,7 +372,8 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
+     }
+   }
+ 
+-  *out_value = 0;
++  // Online, every privilege (multiplayer, communications...) is granted.
++  *out_value = OnlineProvider() ? 1 : 0;
+   return kernel::X_ERROR_SUCCESS;
+ }
+ 
